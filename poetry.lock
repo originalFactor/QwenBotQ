@@ -1173,24 +1173,6 @@ type = "directory"
 url = "EHentaiX"
 
 [[package]]
-name = "exceptiongroup"
-version = "1.3.1"
-description = "Backport of PEP 654 (exception groups)"
-optional = false
-python-versions = ">=3.7"
-groups = ["main"]
-files = [
-    {file = "exceptiongroup-1.3.1-py3-none-any.whl", hash = "sha256:a7a39a3bd276781e98394987d3a5701d0c4edffb633bb7a5144577f82c773598"},
-    {file = "exceptiongroup-1.3.1.tar.gz", hash = "sha256:8b412432c6055b0b7d14c310000ae93352ed6754f70fa8f7c34141f91c4e3219"},
-]
-
-[package.dependencies]
-typing-extensions = {version = ">=4.6.0", markers = "python_version < \"3.13\""}
-
-[package.extras]
-test = ["pytest (>=6)"]
-
-[[package]]
 name = "filelock"
 version = "4.3.1"
 description = "A platform independent file lock."
@@ -2418,21 +2400,20 @@ unimsg = ["nonebot-plugin-alconna (>=0.52.2)"]
 
 [[package]]
 name = "nonebot2"
-version = "2.5.0"
+version = "2.6.0"
 description = "An asynchronous python bot framework."
 optional = false
-python-versions = "<4.0,>=3.10"
+python-versions = "<4.0,>=3.11"
 groups = ["main"]
 files = [
-    {file = "nonebot2-2.5.0-py3-none-any.whl", hash = "sha256:12380d396a3d5126eeeae0a1aa53af45e9d99b63896e3e2dd6340ee436869e36"},
-    {file = "nonebot2-2.5.0.tar.gz", hash = "sha256:5dca27d1d20d86bea823d2c3e0f5118f66af07788bc9d38f3e630bef36dfdf71"},
+    {file = "nonebot2-2.6.0-py3-none-any.whl", hash = "sha256:d663d7a65848e9cb27b8be5c3a95454375da736c497ff72d4cedbf8d59c6d70d"},
+    {file = "nonebot2-2.6.0.tar.gz", hash = "sha256:896ca18cb81fe358e4491a1b7ef05259bddc9608e969126adc1c0289019aecd3"},
 ]
 
 [package.dependencies]
 anyio = ">=4.4.0,<5.0.0"
-exceptiongroup = ">=1.2.2,<2.0.0"
 loguru = ">=0.6.0,<1.0.0"
-pydantic = ">=1.10.0,!=2.5.0,!=2.5.1,!=2.10.0,!=2.10.1,<3.0.0"
+pydantic = ">=2.2.0,!=2.5.0,!=2.5.1,!=2.10.0,!=2.10.1,<3.0.0"
 pygtrie = ">=2.4.1,<3.0.0"
 python-dotenv = ">=0.21.0,<2.0.0"
 typing-extensions = ">=4.6.0,<5.0.0"
@@ -2440,9 +2421,10 @@ yarl = ">=1.7.2,<2.0.0"
 
 [package.extras]
 aiohttp = ["aiohttp[speedups] (>=3.11.0,<4.0.0)"]
-all = ["aiohttp[speedups] (>=3.11.0,<4.0.0)", "fastapi (>=0.93.0,<1.0.0)", "httpx[http2] (>=0.26.0,<1.0.0)", "uvicorn[standard] (>=0.20.0,<1.0.0)", "websockets (>=15.0)"]
-fastapi = ["fastapi (>=0.93.0,<1.0.0)", "uvicorn[standard] (>=0.20.0,<1.0.0)"]
+all = ["aiohttp[speedups] (>=3.11.0,<4.0.0)", "fastapi (>=0.100.0,<1.0.0)", "httpx2[http2] (>=2.0.0,<3.0.0)", "httpx[http2] (>=0.26.0,<1.0.0)", "uvicorn[standard] (>=0.20.0,<1.0.0)", "websockets (>=15.0)"]
+fastapi = ["fastapi (>=0.100.0,<1.0.0)", "uvicorn[standard] (>=0.20.0,<1.0.0)"]
 httpx = ["httpx[http2] (>=0.26.0,<1.0.0)"]
+httpx2 = ["httpx2[http2] (>=2.0.0,<3.0.0)"]
 quart = ["quart (>=0.18.0,<1.0.0)", "uvicorn[standard] (>=0.20.0,<1.0.0)"]
 websockets = ["websockets (>=15.0)"]
 
