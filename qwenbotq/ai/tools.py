@@ -3,55 +3,97 @@
 # This software is released under the MIT License.
 # https://opensource.org/licenses/MIT
 
-from collections.abc import Sequence, Mapping
-from typing import Any
+"""Declarative tools and typed dependencies shared by the default harness."""
 
-from config.ai import AgentLike
+from dataclasses import dataclass
+from typing import Annotated, Protocol
 
-from .. import config
-from ..database import Agent
+from pydantic import BaseModel, Field
+from pydantic_ai import RunContext
+from pydantic_ai.tools import ToolDefinition
+from pydantic_ai.toolsets import FunctionToolset
 
-
-async def get_sysprompt(id: str) -> Agent | AgentLike | None:
-    "获取系统提示词"
-
-    assert config.ai
-
-    if id == "DEFAULT":
-        return config.ai.default_prompts.default.model_copy()
-    if id == "UNSAFE":
-        return (
-            config.ai.default_prompts.unsafe or config.ai.default_prompts.default
-        ).model_copy(update={"unsafe": True})
-
-    agent = await Agent.get(id)
-    if agent:
-        return agent
-    return None
+from ..services.contracts import (
+    AdminActions,
+    AssistantActions,
+    BindingActions,
+    GalleryActions,
+    GroupActions,
+    HelpActions,
+    MessageActions,
+    UserActions,
+)
 
 
-def content_to_text(content: Any) -> str:
-    "把 OpenAI content（str 或 vision 内容数组）序列化为纯文本"
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for part in content:
-            if isinstance(part, dict):
-                if part.get("type") == "text":
-                    parts.append(part.get("text", ""))
-                elif part.get("type") == "image_url":
-                    url = (part.get("image_url") or {}).get("url", "")
-                    if url:
-                        parts.append(f"[图片:{url}]")
-        return "\n".join(parts)
-    return str(content)
+class SearchPage(BaseModel):
+    title: str
+    url: str
+    summary: str = ""
+    publishedAt: str = ""
 
 
-def tokenize(messages: Sequence[Mapping[str, Any]]) -> int:
-    return sum(len(content_to_text(_["content"])) + 4 for _ in messages)
+class SearchImage(BaseModel):
+    contentUrl: str
+    hostPageUrl: str
 
 
-def blocked_by_unsafe(agent: Agent | AgentLike, session_id: str) -> bool:
-    "unsafe 智能体仅限私聊会话（u{...}）使用，群聊会话返回 True"
-    return bool(getattr(agent, "unsafe", False)) and session_id.startswith("g")
+class WebSearchResult(BaseModel):
+    pages: list[SearchPage] = Field(default_factory=list)
+    images: list[SearchImage] = Field(default_factory=list)
+
+
+class SearchClient(Protocol):
+    async def search(
+        self, query: str, *, freshness: str, include: str, exclude: str, count: int
+    ) -> WebSearchResult: ...
+
+
+@dataclass(frozen=True)
+class AgentDependencies:
+    session_id: str
+    user_id: str
+    search: SearchClient | None = None
+    users: UserActions | None = None
+    binding: BindingActions | None = None
+    galleries: GalleryActions | None = None
+    group: GroupActions | None = None
+    assistant: AssistantActions | None = None
+    admin: AdminActions | None = None
+    help: HelpActions | None = None
+    can_moderate: bool = False
+    can_manage_session: bool = False
+    recalls_available: bool = False
+    messages: MessageActions | None = None
+
+
+default_toolset = FunctionToolset[AgentDependencies](id="qwenbotq", max_retries=2)
+
+
+async def _search_available(
+    ctx: RunContext[AgentDependencies], definition: ToolDefinition
+) -> ToolDefinition | None:
+    return definition if ctx.deps.search is not None else None
+
+
+@default_toolset.tool(prepare=_search_available)
+async def web_search(
+    ctx: RunContext[AgentDependencies],
+    query: Annotated[str, Field(min_length=1)],
+    freshness: str = "noLimit",
+    include: str = "",
+    exclude: str = "",
+    count: Annotated[int, Field(ge=1, le=50)] = 10,
+) -> WebSearchResult:
+    """从互联网搜索资料，返回标题、摘要、发布时间与图片。
+
+    Args:
+        query: 搜索词。
+        freshness: noLimit、oneDay、oneWeek、oneMonth、oneYear 或日期范围。
+        include: 限定域名，多个域名用逗号或竖线分隔。
+        exclude: 排除域名，多个域名用逗号或竖线分隔。
+        count: 返回结果数量，范围为 1 到 50。
+    """
+    assert ctx.deps.search is not None
+    return await ctx.deps.search.search(
+        query, freshness=freshness, include=include, exclude=exclude, count=count
+    )

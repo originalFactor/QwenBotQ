@@ -12,13 +12,14 @@ from asyncio import sleep
 from datetime import datetime, timedelta
 
 from httpx import AsyncClient
-from nonebot import get_bot, get_driver
+from nonebot import get_bot
 from nonebot.log import logger
 from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
 from nonebot_plugin_apscheduler import scheduler
 from nonesafe_ex import NoneSafeDict
 
-from . import config
+from .settings import config
+from .application import runtime
 from .database import SubscribeStatus
 
 
@@ -177,10 +178,7 @@ async def check_and_push() -> None:
     logger.info("动态和直播推送检查完毕")
 
 
-pool: list[AsyncClient] = []
-
-
-@get_driver().on_startup
+@runtime.on_startup("bilinotice")
 async def on_startup() -> None:
     "注册计划任务"
     if config.focus:
@@ -189,5 +187,13 @@ async def on_startup() -> None:
             check_and_push,
             "interval",
             start_date=datetime.now() + timedelta(minutes=1),
+            id="bilibili_notice",
+            replace_existing=True,
             **config.focus.interval,  # type: ignore
         )
+
+
+@runtime.on_shutdown("bilinotice")
+async def remove_notice_scheduler() -> None:
+    if scheduler.get_job("bilibili_notice") is not None:
+        scheduler.remove_job("bilibili_notice")

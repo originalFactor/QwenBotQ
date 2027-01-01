@@ -18,6 +18,7 @@ from nonebot.adapters.onebot.v11.message import MessageSegment
 from PIL import Image, ImageDraw, ImageFont
 
 from .bot_utils import at_sender
+from .application import Help
 
 # 渲染所用的中文字体候选（按优先级），均不存在时借助 fontconfig 查找，最后退化为 PIL 默认字体
 _FONT_CANDIDATES = (
@@ -175,25 +176,6 @@ def _render_help_image(text: str) -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
-
-
-class Help:
-    msg: str = "QwenBotQ 命令列表"
-    superuser_msg: str = ""  # 仅供超管私聊查看的命令 section
-
-    @classmethod
-    def get_help(cls, with_superuser: bool = False) -> str:
-        if with_superuser and cls.superuser_msg:
-            return cls.msg + cls.superuser_msg
-        return cls.msg
-
-    @classmethod
-    def append_help(cls, msg: str) -> None:
-        cls.msg += f"{msg}"
-
-    @classmethod
-    def append_superuser_help(cls, msg: str) -> None:
-        cls.superuser_msg += f"{msg}"
 
 
 HelpMatcher = on_command("帮助", block=True)

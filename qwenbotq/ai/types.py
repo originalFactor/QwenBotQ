@@ -1,0 +1,78 @@
+# Copyright (c) 2026 originalFactor
+#
+# This software is released under the MIT License.
+# https://opensource.org/licenses/MIT
+
+"""Request, result and event types, independent of NoneBot."""
+
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from typing import Literal
+
+from pydantic_ai.messages import ModelMessage, UserContent
+from pydantic_ai.models import Model
+from pydantic_ai.settings import ModelSettings
+from pydantic_ai.usage import RunUsage
+
+from ..services.contracts import InvocationContext
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    model: Model
+    context_length: int | None = None
+    max_tokens: int | None = None
+    support_images: bool = False
+
+
+@dataclass(frozen=True)
+class RunRequest:
+    session_id: str
+    user_id: str
+    model: str
+    prompt: str | Sequence[UserContent]
+    instructions: str = "你是我的人工智能助手，请根据我的要求提供帮助。"
+    model_settings: ModelSettings = field(default_factory=lambda: ModelSettings())
+    unsafe: bool = False
+    context: InvocationContext | None = None
+
+
+@dataclass(frozen=True)
+class RunResult:
+    output: str
+    messages: tuple[ModelMessage, ...]
+    usage: RunUsage
+    context_tokens: int
+    summarized: bool = False
+    aborted: bool = False
+
+
+EventKind = Literal[
+    "model_request",
+    "model_response",
+    "text_delta",
+    "tool_call",
+    "tool_result",
+    "answer",
+    "context_compacted",
+    "compaction_failed",
+    "completed",
+    "aborted",
+]
+
+
+@dataclass(frozen=True)
+class HarnessEvent:
+    kind: EventKind
+    session_id: str
+    step: int = 0
+    text: str = ""
+    tool_name: str | None = None
+    tool_call_id: str | None = None
+
+
+EventHandler = Callable[[HarnessEvent], Awaitable[None]]
+
+
+class AgentRequestError(ValueError):
+    """The request violates the selected model or session policy."""

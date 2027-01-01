@@ -1,11 +1,33 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+config.yml
+cookies.json
+cookies.*.json
+
+# Python environments, bytecode and build output
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+/build/
+/dist/
+
+# Test, coverage and lint caches
+.pytest_cache/
 .ruff_cache/
 .hypothesis/
-.kiro/
-.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Runtime data
 db/
 downloads/
-**/__pycache__/
-tests/
-.env.prod
-config.yml
+*.log
+
+# Local editor state
+.kiro/
 .trae/

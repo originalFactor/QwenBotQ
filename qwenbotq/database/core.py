@@ -3,99 +3,70 @@
 # This software is released under the MIT License.
 # https://opensource.org/licenses/MIT
 
-from collections.abc import Sequence, Callable, Awaitable
+"""MongoDB service with an application-owned document registry."""
 
+from collections.abc import Sequence
+
+from beanie import Document, init_beanie
 from motor.motor_asyncio import AsyncIOMotorClient
 from nonebot.log import logger
-from nonebot import get_driver
-from beanie import Document, init_beanie
 
-from .. import config
+from ..application import runtime
+from ..settings import config
+from .agents import Agent
+from .maintenance import cleanup_obsolete_data
+from .recalloffset import RecallOffset
+from .recallsess import RecallSessions
+from .searchstate import SearchState
+from .sessionagent import SessionAgent
+from .sessioncontext import SessionContext
+from .subscribe import SubscribeStatus
+from .user import User
+from .vip import Vip
+
+# Register only this application's documents, never another plugin's subclasses.
+DOCUMENT_MODELS: tuple[type[Document], ...] = (
+    SubscribeStatus,
+    User,
+    Vip,
+    Agent,
+    RecallOffset,
+    RecallSessions,
+    SessionAgent,
+    SessionContext,
+    SearchState,
+)
 
 
 class Mongo:
-    "nonebot_plugin_mongodb 修复内嵌版"
-
     _client: AsyncIOMotorClient | None = None
 
     @classmethod
     def client(cls) -> AsyncIOMotorClient:
-        "MongoDB 客户端"
-        if not cls._client:
-            try:
-                logger.info("正在初始化MongoDB客户端...")
-                cls._client = AsyncIOMotorClient(config.database.uri)
-            except Exception as e:
-                raise RuntimeError("MongoDB客户端初始化失败") from e
+        if cls._client is None:
+            cls._client = AsyncIOMotorClient(config.database.uri)
         return cls._client
 
     @classmethod
     async def register_models(cls, document_models: Sequence[type[Document]]) -> None:
-        "注册模型"
-        database = getattr(cls.client(), config.database.name)
-        await init_beanie(database, document_models=document_models)
-
-
-require_inject: list[Callable[[], None | Awaitable[None]]] = []
-
-from . import (
-    subscribe,
-    user,
-    vip,
-    agents,
-    lottery,
-    recalloffset,
-    recallsess,
-    sessionagent,
-    sessioncontext,
-    searchstate,
-)
-
-
-@get_driver().on_startup
-async def initialize_database():
-    "初始化数据库"
-
-    # 引擎初始化
-
-    document_models = Document.__subclasses__()
-    if not document_models:
-        raise RuntimeError("没有有效的文档子类")
-
-    # 检查重复模型
-    document_names: dict[str, str] = {}
-    for cls in document_models:
-        cls_path = f"{cls.__module__}.{cls.__name__}"
-        cls_name = cls.__name__.lower()
-        if cls_name in document_names:
-            clashed_cls_path = document_names[cls_name]
-            raise RuntimeError(
-                f"重复的文档子类: {cls_name} 来自 {cls_path} 和 {clashed_cls_path}"
-            )
-        else:
-            document_names[cls_name] = cls_path
-
-    logger.debug(
-        "正在初始化MongoDB文档:\n"
-        + "\n".join(
-            [
-                f"{cls_name} (来自 {cls_path})"
-                for cls_name, cls_path in document_names.items()
-            ]
+        await init_beanie(
+            cls.client()[config.database.name], document_models=document_models
         )
+
+
+@runtime.on_startup("database")
+async def initialize_database() -> None:
+    logger.info("正在初始化 QwenBotQ MongoDB 文档...")
+    await Mongo.register_models(DOCUMENT_MODELS)
+    await cleanup_obsolete_data(
+        Mongo.client()[config.database.name],
+        context_retention_days=config.ai.context_retention_days if config.ai else 30,
     )
 
-    await Mongo.register_models(document_models)
 
-    for func in require_inject:
-        r = func()
-        if isinstance(r, Awaitable):
-            await r
-
-
-@get_driver().on_shutdown
-async def close_database():
-    "关闭数据库连接"
-    if Mongo._client:
+@runtime.on_shutdown("database")
+async def close_database() -> None:
+    if Mongo._client is not None:
         Mongo._client.close()
-        logger.info("MongoDB客户端已关闭")
+        Mongo._client = None
+        logger.info("MongoDB 客户端已关闭")

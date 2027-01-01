@@ -4,8 +4,8 @@
 # https://opensource.org/licenses/MIT
 
 
-from os import mkdir, remove
-from os.path import isdir, isfile
+from os import remove
+from os.path import isfile
 from shutil import rmtree
 from uuid import uuid4
 import asyncio
@@ -33,14 +33,14 @@ from ehentaix import EHentaiClient, santize_album_name
 from py7zr import SevenZipFile
 from httpx import AsyncClient
 
-from .. import config
+from ..settings import config
 from ..bot_utils import reply_segment, at_sender, get_session_id
 from ..database.searchstate import (
     get_search_state,
-    set_search_state,
-    clear_search_state,
 )
-from ..help import Help
+from ..application import Help
+from ..services.galleries import GalleryService
+from ..services.contracts import FeatureError
 
 Help.append_help("""
 【图片搜索】
@@ -48,9 +48,6 @@ Help.append_help("""
 搜本子 <关键词> [-l 数量] [-e] — 搜索本子
 下一页 — 查看搜索结果下一页
 """)
-
-if not isdir("downloads"):
-    mkdir("downloads")
 
 
 def _safe_filename(name: str, max_len: int = 80) -> str:
@@ -70,10 +67,14 @@ def _pack_sevenz(archive_path: str, src_dir: str, password: str) -> None:
         archive.writeall(src_dir)
 
 
-def cookies_format(cookies: str):
-    return {
-        k.strip(): v.strip() for k, v in (c.split("=", 1) for c in cookies.split(";"))
-    }
+def cookies_format(cookies: str) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for item in cookies.split(";"):
+        if not item.strip():
+            continue
+        key, value = item.split("=", 1)
+        result[key.strip()] = value.strip()
+    return result
 
 
 cookies = cookies_format((config.imagesearch.exhentai_cookies or "").strip())
@@ -156,35 +157,29 @@ async def _send_search_results(
     next: int | None = None,
 ):
     """发送搜索结果，并按会话保存状态供「下一页」使用"""
-    async with AsyncClient(cookies=cookies) as c:
-        ehentai = EHentaiClient(client=c)
-        res = await ehentai.search(query=query, exhentai=exh, next=next)
-        galleries = res.galleries[:limit]
-        # 缩略图需带 Cookie 访问，必须在客户端关闭前下载
-        thumbs = [await g.thumbnail() for g in galleries]
-
-    if not galleries:
-        await clear_search_state(get_session_id(event))
-        await matcher.finish("\n没有找到结果", at_sender=at_sender(event))
-
+    try:
+        result = await GalleryService(get_session_id(event), cookies).search_page(
+            query,
+            limit,
+            exh,
+            next,
+            thumbnails=True,
+        )
+    except FeatureError as error:
+        await matcher.finish(str(error), at_sender=at_sender(event))
+    if not result.page.galleries:
+        await matcher.finish("没有找到结果", at_sender=at_sender(event))
     reply_id = msgId
-    for g, thumb in zip(galleries, thumbs):
+    for gallery, thumbnail in zip(result.page.galleries, result.thumbnails):
         message = reply_segment(reply_id)
-        if thumb:
-            message += MessageSegment.image(thumb)
-        message += f"\n{g.title}"
-        info = f"\n{g.type} ⭐{g.rate} {g.published:%Y-%m-%d}"
-        if g.filecount:
-            info += f" | {g.filecount}页"
-        message += info
-        message += f'\n{" ".join(g.tags)}'
-        message += f"\n{g.url}"
+        if thumbnail:
+            message += MessageSegment.image(thumbnail)
+        message += f"\n{gallery.title}\n{gallery.category} ⭐{gallery.rating} {gallery.published}"
+        if gallery.page_count:
+            message += f" | {gallery.page_count}页"
+        message += f"\n{' '.join(gallery.tags)}\n{gallery.url}"
         data = await matcher.send(message, at_sender=at_sender(event))
-        reply_id: int = data["message_id"]
-
-    await set_search_state(
-        get_session_id(event), query=query, limit=limit, exh=exh, next=res.last
-    )
+        reply_id = data["message_id"]
 
 
 search_alconna = Alconna(

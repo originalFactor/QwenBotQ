@@ -3,88 +3,50 @@
 # This software is released under the MIT License.
 # https://opensource.org/licenses/MIT
 
-from httpx import AsyncClient
-from ... import config
+"""Bocha transport; credentials and HTTP lifecycle belong to the caller."""
 
-__all__ = ["web_search", "WEB_SEARCH_PROMPT"]
+from dataclasses import dataclass, field
 
-WEB_SEARCH_PROMPT = {
-    "type": "function",
-    "function": {
-        "name": "web_search",
-        "description": "从互联网搜索资料，仅在绝对必须时使用。返回标题、摘要和发布时间。",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "搜索词",
-                },
-                "freshness": {
-                    "type": "string",
-                    "description": "时间范围。可填`noLimit`（默认）|`oneDay`|`oneWeek`|`oneMonth`|`oneYear`|`YYYY-MM-DD..YYYY-MM-DD`",
-                },
-                "include": {
-                    "type": "string",
-                    "description": "限制范围。多个域名使用|或,分隔，最多不能超过100个",
-                },
-                "exclude": {
-                    "type": "string",
-                    "description": "排除范围。多个域名使用|或,分隔，最多不能超过100个",
-                },
-                "count": {
-                    "type": "string",
-                    "description": "结果数量限制，默认为10，最大不能超过50",
-                },
+from httpx2 import AsyncClient
+
+from ..tools import SearchImage, SearchPage, WebSearchResult
+
+
+@dataclass(frozen=True)
+class BochaSearchClient:
+    http: AsyncClient
+    endpoint: str
+    token: str = field(repr=False)
+
+    async def search(
+        self, query: str, *, freshness: str, include: str, exclude: str, count: int
+    ) -> WebSearchResult:
+        response = await self.http.post(
+            self.endpoint,
+            headers={"Authorization": f"Bearer {self.token}"},
+            json={
+                "query": query,
+                "freshness": freshness,
+                "summary": True,
+                "include": include,
+                "exclude": exclude,
+                "count": count,
             },
-            "required": ["query"],
-        },
-    },
-}
-
-
-async def web_search(
-    query: str,
-    freshness: str = "noLimit",
-    include: str = "",
-    exclude: str = "",
-    count: int = 10,
-) -> dict[str, list[dict[str, str]]]:
-    assert config.ai and config.ai.tools.bocha
-    bocha = config.ai.tools.bocha
-
-    headers = {
-        "Authorization": f"Bearer {bocha.token}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "query": query,
-        "freshness": freshness,
-        "summary": True,
-        "include": include,
-        "exclude": exclude,
-        "count": count,
-    }
-
-    async with AsyncClient() as httpClient:
-        resp = await httpClient.post(url=bocha.endpoint, headers=headers, json=payload)
-        resp.raise_for_status()
-        data = resp.json()["data"]
-        pages = data["webPages"]["value"]
-        images = data["images"]["value"]
-
-    return {
-        "pages": [
-            {
-                "title": _["name"],
-                "url": _["url"],
-                "summary": _["summary"],
-                "publishedAt": _["datePublished"],
-            }
-            for _ in pages
-        ],
-        "images": [
-            {"contentUrl": _["contentUrl"], "hostPageUrl": _["hostPageUrl"]}
-            for _ in images
-        ],
-    }
+        )
+        response.raise_for_status()
+        data = response.json()["data"]
+        return WebSearchResult(
+            pages=[
+                SearchPage(
+                    title=page["name"],
+                    url=page["url"],
+                    summary=page.get("summary") or "",
+                    publishedAt=page.get("datePublished") or "",
+                )
+                for page in (data.get("webPages") or {}).get("value", [])
+            ],
+            images=[
+                SearchImage.model_validate(image)
+                for image in (data.get("images") or {}).get("value", [])
+            ],
+        )

@@ -9,7 +9,7 @@
 """
 
 import asyncio
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 from collections.abc import Callable, Awaitable
 
 from nonebot.matcher import Matcher
@@ -24,12 +24,17 @@ from nonebot.adapters.onebot.v11 import (
 from nonebot.adapters.onebot.v11.event import Event
 from nonebot.adapters.onebot.v11.bot import send as ob_send
 
-from . import config
-from .database import User
+from .settings import config
+from .application import runtime
+
+if TYPE_CHECKING:
+    from .database import User
 
 
 async def get_user(_id: str):
     "获取用户"
+    from .database import User
+
     user = await User.get(_id)
     if not user:
         user = User(id=_id)
@@ -41,10 +46,12 @@ def require(
     cost_coins: int = 0,
     only_check: bool = False,
     superuser: bool = False,
-) -> User:
+) -> "User":
     "用于获取发送用户的权限函数，可指定最小权限等级以及消耗积分数量"
 
     async def _require(event: MessageEvent, matcher: Matcher, bot: Bot):
+        from .database import User
+
         user = await get_user(event.get_user_id())
 
         if superuser and not user.id in config.supermgr_ids:
@@ -116,7 +123,23 @@ async def _send(
     )
 
 
-Bot.send_handler = _send  # pyright: ignore[reportAttributeAccessIssue]  # monkey-patch 适配器发送，统一处理 @ 与开头的 \n
+_previous_send_handler = None
+
+
+@runtime.on_startup("messaging")
+async def install_send_handler() -> None:
+    "显式安装发送适配；导入工具模块不会修改适配器"
+    global _previous_send_handler
+    _previous_send_handler = getattr(Bot, "send_handler")
+    setattr(Bot, "send_handler", _send)
+
+
+@runtime.on_shutdown("messaging")
+async def restore_send_handler() -> None:
+    global _previous_send_handler
+    if getattr(Bot, "send_handler") is _send and _previous_send_handler is not None:
+        setattr(Bot, "send_handler", _previous_send_handler)
+    _previous_send_handler = None
 
 
 def get_session_id(event: MessageEvent) -> str:

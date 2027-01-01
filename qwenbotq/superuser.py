@@ -1,5 +1,5 @@
-from typing import Annotated, cast
-from re import search
+from typing import Annotated
+from datetime import timedelta
 from pytimeparse2 import parse
 from nonebot_plugin_alconna import Alconna, Option, on_alconna, Args, Match, At, Query
 from nonebot.permission import SUPERUSER
@@ -14,7 +14,10 @@ from nonebot.matcher import Matcher
 from nonebot import on_command, on_request
 from nonebot.params import Depends
 from .bot_utils import nick_getter, nick_getter_type, at_sender
-from .help import Help
+from .application import Help
+from .services.group import GroupService
+from .services.contracts import FeatureError
+from .settings import config
 
 Help.append_superuser_help("""
 【管理命令】
@@ -53,43 +56,47 @@ def parse_duration(duration: Query[str] = Query("duration.v")) -> str:
 
 
 class AdminPower:
-    def __init__(self, group_id: int, bot: Bot):
-        self.group_id = group_id
-        self.bot = bot
+    def __init__(self, service: GroupService, message_id: int):
+        self.service = service
+        self.message_id = message_id
 
     async def mute(self, user_id: int, duration: str):
-        duration_seconds = cast(int, parse(duration))
-        await self.bot.set_group_ban(
-            group_id=self.group_id, user_id=user_id, duration=duration_seconds
-        )
-        return duration_seconds
+        seconds = parse(duration)
+        if seconds is None:
+            raise FeatureError("无法识别禁言时长。")
+        if isinstance(seconds, timedelta):
+            seconds = seconds.total_seconds()
+        await self.service.mute(str(user_id), int(seconds))
+        return int(seconds)
 
     async def kick(self, user_id: int, ban: bool = False):
-        await self.bot.set_group_kick(
-            group_id=self.group_id, user_id=user_id, reject_add_request=ban
-        )
+        await self.service.kick(str(user_id), ban)
 
-    async def process_request(
-        self, flag: str, sub_type: str, approve: bool, reason: str | None = None
-    ):
-        await self.bot.set_group_add_request(
-            flag=flag, sub_type=sub_type, approve=approve, reason=reason  # type: ignore
-        )
+    async def process_request(self, approve: bool, reason: str | None = None):
+        await self.service.review_request(approve, reason or "无")
 
     async def delete_message(self, message_id: int):
-        await self.bot.delete_msg(message_id=message_id)
+        if message_id == self.message_id:
+            await self.service.authorize()
+            await self.service.bot.delete_msg(message_id=message_id)
+        else:
+            await self.service.retract()
 
 
 @Depends
 async def admin(event: GroupMessageEvent, bot: Bot, matcher: Matcher) -> AdminPower:
-    data = await bot.get_group_member_info(
-        group_id=event.group_id, user_id=event.self_id
+    service = GroupService(
+        event.group_id,
+        event.get_user_id(),
+        bot,
+        is_superuser=event.get_user_id() in config.supermgr_ids,
+        reply_id=event.reply.message_id if event.reply else None,
     )
-    if data["role"] in ("owner", "admin"):
-        return AdminPower(event.group_id, bot)
-    await matcher.finish(
-        "请先给予群主或管理员权限，才能使用该命令", at_sender=at_sender(event)
-    )
+    try:
+        await service.authorize()
+    except FeatureError as error:
+        await matcher.finish(str(error), at_sender=at_sender(event))
+    return AdminPower(service, event.message_id)
 
 
 mute_alconna = Alconna("禁言", get_user_args, reason_args, duration_option)
@@ -107,7 +114,10 @@ async def mute(
     nick_getter: Annotated[nick_getter_type, nick_getter()],
     event: MessageEvent,
 ):
-    duration_seconds = await admin.mute(user, duration)
+    try:
+        duration_seconds = await admin.mute(user, duration)
+    except FeatureError as error:
+        await mute_matcher.finish(str(error), at_sender=at_sender(event))
     nick = await nick_getter(str(user))
     if duration_seconds > 0:
         await mute_matcher.finish(
@@ -135,7 +145,10 @@ async def kick(
     event: MessageEvent,
     ban=Query("ban"),
 ):
-    await admin.kick(user, ban.available)
+    try:
+        await admin.kick(user, ban.available)
+    except FeatureError as error:
+        await kick_matcher.finish(str(error), at_sender=at_sender(event))
     await kick_matcher.finish(
         f"已踢出 {await nick_getter(str(user))}({user})"
         f"{'并封禁' if ban.available else ''}\n"
@@ -176,15 +189,6 @@ async def process_request(
     if not event.reply:
         await process_matcher.finish("请回复申请消息", at_sender=at_sender(event))
 
-    # extract flag and sub_type from reply message
-    reply_str = event.reply.message.extract_plain_text()
-    flag = search(r"f\{(\w+)\}", reply_str)
-    sub_type = search(r"t\{(\w+)\}", reply_str)
-    if not flag or not sub_type:
-        await process_matcher.finish("请回复申请消息", at_sender=at_sender(event))
-    flag = flag.group(1)
-    sub_type = sub_type.group(1)
-
     # check if tp is approve or reject
     if not tp.available or tp.result not in ("approve", "reject"):
         await process_matcher.finish(
@@ -194,7 +198,10 @@ async def process_request(
     approve = tp.result == "approve"
     r = reason.available and reason.result or "无"
 
-    await admin.process_request(flag, sub_type, approve, r)
+    try:
+        await admin.process_request(approve, r)
+    except FeatureError as error:
+        await process_matcher.finish(str(error), at_sender=at_sender(event))
     await process_matcher.finish(
         f"已{'接受' if approve else '拒绝'}申请\n" f"原因：{r}",
         at_sender=at_sender(event),
@@ -206,7 +213,10 @@ delete_matcher = on_command("撤回消息")
 
 @delete_matcher.handle()
 async def delete(admin: Annotated[AdminPower, admin], event: GroupMessageEvent):
-    if event.reply:
-        await admin.delete_message(event.reply.message_id)
-    await admin.delete_message(event.message_id)
+    try:
+        if event.reply:
+            await admin.delete_message(event.reply.message_id)
+        await admin.delete_message(event.message_id)
+    except FeatureError as error:
+        await delete_matcher.finish(str(error), at_sender=at_sender(event))
     await delete_matcher.finish()

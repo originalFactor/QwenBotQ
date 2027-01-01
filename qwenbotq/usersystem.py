@@ -6,28 +6,26 @@
 
 "Core module of QwenBotQ"
 
-from datetime import timedelta, date
-from random import randint
+from datetime import date
 from typing import Annotated
-from collections.abc import Callable, Awaitable
 
 from arclet.alconna import Alconna, Args
-from beanie import SortDirection
 from nonebot_plugin_alconna import on_alconna, At, Match
 from nonebot.adapters.onebot.v11 import Bot, MessageSegment, MessageEvent
 
-from . import config
+from .settings import config
 from .bot_utils import (
     require,
     get_user,
     get_nick,
     get_session_id,
-    nick_getter,
     at_sender,
 )
 from .database import User, buy_vip
-from .help import Help
+from .application import Help
 from .utils import avatar
+from .services.users import UserService
+from .services.contracts import FeatureError
 
 Help.append_help("""
 【用户系统】
@@ -88,25 +86,24 @@ async def get_information(
 SignMatcher = on_alconna(Alconna("签到"), block=True)
 
 
-@SignMatcher.handle()
-async def sign(user: Annotated[User, require()], event: MessageEvent):
-    "每日签到"
-    if user.sign_expire <= date.today():
-        coins = randint(
-            config.price.daily_sign_min_coins, config.price.daily_sign_max_coins
-        )
-        await user.set({User.sign_expire: date.today() + timedelta(1)})
-        await user.inc({User.coins: coins})
-        await SignMatcher.finish(
-            f"\n签到成功！本次获得{coins}个积分\n"
-            f'过期时间：{user.sign_expire.strftime("%Y/%m/%d")}',
-            at_sender=at_sender(event),
-        )
-    await SignMatcher.finish(
-        "\n本日已签到！请勿重复签到！\n"
-        "最近一次签到的过期时间：\n" + user.sign_expire.strftime("%Y/%m/%d"),
-        at_sender=at_sender(event),
+def user_service(event: MessageEvent, bot: Bot) -> UserService:
+    return UserService(
+        get_session_id(event),
+        event.get_user_id(),
+        bot,
+        config.price.daily_sign_min_coins,
+        config.price.daily_sign_max_coins,
     )
+
+
+@SignMatcher.handle()
+async def sign(user: Annotated[User, require()], event: MessageEvent, bot: Bot):
+    result = await user_service(event, bot).sign_in()
+    if result.already_signed:
+        text = f"本日已签到！请勿重复签到！\n最近一次签到的过期时间：\n{result.expire:%Y/%m/%d}"
+    else:
+        text = f"签到成功！本次获得{result.awarded_coins}个积分\n过期时间：{result.expire:%Y/%m/%d}"
+    await SignMatcher.finish(text, at_sender=at_sender(event))
 
 
 transfer_cmd = Alconna("转账给", Args["target?", At]["amount?", int])
@@ -119,115 +116,38 @@ async def transfer(
     target: Match[At],
     amount: Match[int],
     bot: Bot,
-    nick_getter: Annotated[Callable[[str], Awaitable[str]], nick_getter()],
     event: MessageEvent,
 ):
-    "转账积分"
     if not target.available or not amount.available:
         await TransferMatcher.finish(
-            "\n用法：转账给 @目标用户 <积分数量>",
-            at_sender=at_sender(event),
+            "用法：转账给 @目标用户 <积分数量>", at_sender=at_sender(event)
         )
-    target_user = await get_user(target.result.target)
-    if amount.result < 0:
-        await TransferMatcher.finish(
-            "\n不允许反向转账积分！", at_sender=at_sender(event)
-        )
-    if user.id == target_user.id:
-        await TransferMatcher.finish("\n不允许给自己转账！", at_sender=at_sender(event))
-    if user.coins >= amount.result:
-        await target_user.inc({User.coins: amount.result})
-        await user.inc({User.coins: -amount.result})
-        mention_nick = await nick_getter(target_user.id)
-        await TransferMatcher.finish(
-            "\n成功给\n"
-            f"{mention_nick} ({target_user.id})\n"
-            f"转账了{amount.result}积分！",
-            at_sender=at_sender(event),
-        )
-    await TransferMatcher.finish(
-        f"\n您的积分余额不足以转账{amount.result}积分！", at_sender=at_sender(event)
-    )
-
-
-async def _fetch_group_members(group_id: int, bot: Bot) -> list[dict] | None:
-    "获取群成员列表（失败返回 None）"
     try:
-        return await bot.get_group_member_list(group_id=group_id)  # type: ignore
-    except Exception:
-        return None
-
-
-async def _rank_nick_map(
-    session_id: str,
-    user_ids: list[str],
-    bot: Bot,
-    members: list[dict] | None = None,
-) -> dict[str, str]:
-    "批量获取榜单用户昵称（群聊优先使用已拉取的群成员，其余回退逐个查询）"
-    nick_map: dict[str, str] = {}
-    if members:
-        nick_map = {
-            str(m["user_id"]): m["card"] or m["nickname"]
-            for m in members
-            if str(m["user_id"]) in user_ids
-        }
-    for uid in user_ids:
-        if uid not in nick_map:
-            nick_map[uid] = await get_nick(session_id, uid, bot)
-    return nick_map
+        result = await user_service(event, bot).transfer(
+            target.result.target, amount.result
+        )
+    except FeatureError as error:
+        await TransferMatcher.finish(str(error), at_sender=at_sender(event))
+    await TransferMatcher.finish(
+        f"成功给\n{result.target_nickname} ({result.target_id})\n转账了{result.amount}积分！",
+        at_sender=at_sender(event),
+    )
 
 
 CoinsRankMatcher = on_alconna(Alconna("积分榜"), block=True)
 
 
 @CoinsRankMatcher.handle()
-async def coins_rank(
-    user: Annotated[User, require()],
-    bot: Bot,
-    event: MessageEvent,
-):
-    "积分榜"
-
-    session_id = get_session_id(event)
-    # 群聊时限定为群内成员计算排名（拉取失败则回退到全站）
-    members: list[dict] | None = None
-    member_ids: set[str] | None = None
-    if session_id.startswith("g"):
-        members = await _fetch_group_members(int(session_id[1:]), bot)
-        if members is not None:
-            member_ids = {str(m["user_id"]) for m in members}
-
-    scope: dict | None = None
-    if member_ids is not None:
-        scope = {"id": {"$in": list(member_ids)}}
-
-    top_users = await User.find(
-        scope or {}, sort=[("coins", SortDirection.DESCENDING)], limit=10
-    ).to_list()
-    ids = [u.id for u in top_users]
-
-    real_rank = None
-    if user.id not in ids:
-        # 不在榜单内：用自己替换第10名，并记录实际排行（群聊内为群内排行）
-        rank_filter: dict = {"coins": {"$gt": user.coins}}
-        if member_ids is not None:
-            rank_filter["id"] = {"$in": list(member_ids)}
-        real_rank = (await User.find(rank_filter).count()) + 1
-        top_users[-1] = user
-        ids[-1] = user.id
-
-    nick_map = await _rank_nick_map(session_id, ids, bot, members)
-
-    lines = []
-    for rank, u in enumerate(top_users, 1):
-        mark = " [我]" if u.id == user.id else ""
-        show_rank = real_rank if mark else rank
-        lines.append(f"{show_rank}. {nick_map[u.id]}{mark} — {u.coins}积分")
-
-    title = "群内积分榜 Top10" if member_ids is not None else "积分榜 Top10"
-    msg = f"\n【{title}】\n" + "\n".join(lines)
-    await CoinsRankMatcher.finish(msg, at_sender=at_sender(event))
+async def coins_rank(user: Annotated[User, require()], bot: Bot, event: MessageEvent):
+    result = await user_service(event, bot).ranking()
+    lines = [
+        f"{entry.rank}. {entry.nickname}{' [我]' if entry.user_id == user.id else ''} — {entry.coins}积分"
+        for entry in result.entries
+    ]
+    title = "群内积分榜 Top10" if result.scope == "group" else "积分榜 Top10"
+    await CoinsRankMatcher.finish(
+        f"【{title}】\n" + "\n".join(lines), at_sender=at_sender(event)
+    )
 
 
 set_vip_cmd = Alconna("!renewvip", Args["session_id?", str]["days?", int])

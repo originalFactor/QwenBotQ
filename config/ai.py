@@ -5,7 +5,7 @@
 
 "大模型配置模型"
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class AgentLike(BaseModel):
@@ -68,6 +68,15 @@ class ModelsDevConfig(BaseModel):
     refresh_days: int = 7  # 缓存有效期（天）
 
 
+class HarnessConfig(BaseModel):
+    "单轮执行预算（含工具往返与摘要）"
+
+    max_requests: int = Field(default=12, ge=1)
+    max_tool_calls: int = Field(default=24, ge=0)
+    timeout_seconds: float = Field(default=120, gt=0)
+    tool_timeout_seconds: float = Field(default=30, gt=0)
+
+
 class LLMConfig(BaseModel):
     "大模型配置"
 
@@ -75,5 +84,7 @@ class LLMConfig(BaseModel):
     models: dict[str, LLMModelConfig]
     default_prompts: DefaultPromptsConfig = DefaultPromptsConfig()
     tools: LLMToolsConfig = LLMToolsConfig()
-    summarize_threshold: float = 0.8  # 上下文累计 token 达到该比例阈值时自动总结
+    harness: HarnessConfig = Field(default_factory=HarnessConfig)
+    summarize_threshold: float = Field(default=0.8, gt=0, le=1)
+    context_retention_days: int = Field(default=30, ge=1)
     models_dev: ModelsDevConfig = ModelsDevConfig()  # models.dev 自动补全

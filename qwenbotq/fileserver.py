@@ -3,33 +3,37 @@
 # This software is released under the MIT License.
 # https://opensource.org/licenses/MIT
 
-from aiohttp import web
-from nonebot import get_driver
-from os.path import isdir
-from os import mkdir
-from . import config
+"""HTTP file service; resources are allocated only during startup."""
 
-__all__ = []
+from pathlib import Path
+
+from aiohttp import web
+
+from .application import runtime
+from .settings import config
+
+runner: web.AppRunner | None = None
 
 
 def create_app() -> web.Application:
     app = web.Application()
-    if not isdir("downloads"):
-        mkdir("downloads")
+    Path("downloads").mkdir(parents=True, exist_ok=True)
     app.router.add_static("/", "downloads")
     return app
 
 
-runner = web.AppRunner(create_app())
-
-
-@get_driver().on_startup
-async def _start():
+@runtime.on_startup("fileserver")
+async def _start() -> None:
+    global runner
+    runner = web.AppRunner(create_app())
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", config.fileserver.file_server_port)
     await site.start()
 
 
-@get_driver().on_shutdown
-async def _stop():
-    await runner.cleanup()
+@runtime.on_shutdown("fileserver")
+async def _stop() -> None:
+    global runner
+    if runner is not None:
+        await runner.cleanup()
+        runner = None

@@ -48,8 +48,22 @@ ai:
       token: sk-your-bocha-token-here # (*）
       endpoint: https://api.bocha.cn/v1/web-search
 
-  # 上下文总结阈值（0~1，相对模型 context_length；累计 token 达到该比例时自动总结并覆盖上下文）
+  # 单轮 harness 预算：模型请求包括工具往返和摘要；时间包括排队、存储和事件回调
+  harness:
+    max_requests: 12 # 至少 1；限制模型请求次数
+    max_tool_calls: 24 # 至少 0；成功工具调用次数上限（含 send/消息查询），0 禁止普通工具，仍可 abort
+    timeout_seconds: 120 # 整轮超时，必须大于 0
+    tool_timeout_seconds: 30 # 每次工具调用的超时上限，必须大于 0
+
+  # 上下文总结阈值（大于0且不超过1，相对模型 context_length；未配置长度时按8192判断）
+  # 当前回答先保存，再尝试摘要；摘要失败会保留完整回答
+  # 回复通过 send 工具即时发出；模型正文与摘要通知不自动转发到 QQ
+  # 模型上下文按会话存 MongoDB；聊天消息按需从 OneBot 服务端读取，本项目不另存归档
   summarize_threshold: 0.8
+
+  # 模型上下文自最后一次成功保存起保留的天数（至少1天）；MongoDB TTL自动清理
+  # 旧上下文首次升级时获得完整保留期；修改此值在各会话下次成功保存后生效
+  context_retention_days: 30
 
   # models.dev 自动补全（可选，不填则使用默认值；仅补全未填写的字段，不覆盖已设置值）
   models_dev:
@@ -80,19 +94,6 @@ focus:
         - "用户QQ号"
   interval:
     hours: 1 # 轮询间隔
-
-# ============ 抽奖配置 ============
-lottery:
-  groups: # 开启抽奖的群号
-    - "123456789"
-  ticket_price: 200 # 每注价格
-  reward_per_match: 200 # 每匹配一位的奖励
-
-# ============ 21点游戏配置 ============
-blackjack:
-  groups: [] # 开启21点的群号列表（空列表表示所有会话都可玩）
-  min_bet: 10 # 最低押注积分
-  lobby_timeout: 300 # 大厅超时未开始/对局超时无行动的秒数，超时自动退款/结算
 
 # ============ 文件服务器配置（供 OneBot/QQ 端拉取文件） ============
 fileserver:

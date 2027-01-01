@@ -15,7 +15,7 @@ from uuid import uuid4
 
 # external imports
 import httpx
-from nonebot import get_driver, on_command, on_message, on_notice
+from nonebot import on_command, on_message, on_notice
 from nonebot.adapters.onebot.v11 import (
     Bot,
     FriendRecallNoticeEvent,
@@ -30,7 +30,8 @@ from nonebot.rule import Rule
 from nonebot_plugin_apscheduler import scheduler
 
 # local imports
-from . import config
+from .settings import config
+from .application import runtime
 from .bot_utils import at_sender, get_session_id
 from .database.recalloffset import get_recall_offset, set_recall_offset
 from .database.recallsess import (
@@ -38,7 +39,7 @@ from .database.recallsess import (
     get_recall_sessions,
     remove_recall_session,
 )
-from .help import Help
+from .application import Help
 
 __all__ = []
 
@@ -66,8 +67,6 @@ def _ensure_dirs() -> None:
         if not isdir(d):
             os.makedirs(d)
 
-
-_ensure_dirs()
 
 # 图片缓存匹配器：优先级高于AI等阻塞匹配器，但不打断后续处理
 ImageCacheMatcher = on_message(priority=5, block=False)
@@ -184,9 +183,10 @@ async def cleanup_cache() -> None:
             logger.warning(f"删除过期缓存图片失败（{p}）：{e}")
 
 
-@get_driver().on_startup
+@runtime.on_startup("imagecache")
 async def _register_cleanup_job() -> None:
     "注册图片缓存清理定时任务，并先执行一次"
+    _ensure_dirs()
     await cleanup_cache()
     scheduler.add_job(
         cleanup_cache,
@@ -198,6 +198,12 @@ async def _register_cleanup_job() -> None:
     logger.info(
         f"图片缓存功能已启用，缓存目录：{CACHE_DIR}，清理间隔：{CLEAN_INTERVAL}s"
     )
+
+
+@runtime.on_shutdown("imagecache")
+async def _remove_cleanup_job() -> None:
+    if scheduler.get_job("imagecache_cleanup") is not None:
+        scheduler.remove_job("imagecache_cleanup")
 
 
 # ===== SUPERUSER 私聊管理命令 =====

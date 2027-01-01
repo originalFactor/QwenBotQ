@@ -20,13 +20,11 @@ from nonebot.log import logger
 # internal imports
 from .ai import LLMConfig
 from .autoupdate import AutoUpdateConfig
-from .blackjack import BlackjackConfig
 from .database import DatabaseConfig
 from .fileserver import FileServerConfig
 from .focus import FocusOptions
 from .imagesearch import ImageSearchConfig
 from .loader import load_or_generate
-from .lottery import LotteryConfig
 from .price import PriceConfig
 
 
@@ -40,8 +38,6 @@ class Config(BaseModel):
     ai: LLMConfig | None = None  # 大模型配置
     price: PriceConfig = PriceConfig()  # 价格配置
     focus: FocusOptions | None = None  # 关注配置
-    lottery: LotteryConfig = LotteryConfig()  # 抽奖配置
-    blackjack: BlackjackConfig = BlackjackConfig()  # 21点配置
     imagesearch: ImageSearchConfig = ImageSearchConfig()  # 图片搜索配置
     fileserver: FileServerConfig = FileServerConfig()  # 文件服务器配置
     autoupdate: AutoUpdateConfig | None = None  # 自动更新配置

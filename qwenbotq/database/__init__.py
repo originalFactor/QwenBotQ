@@ -9,7 +9,6 @@ from .subscribe import SubscribeStatus
 from .user import User, apply_bind, get_biggest_coins
 from .vip import get_vip, buy_vip
 from .agents import Agent
-from .lottery import LotteryTicket
 from .recalloffset import (
     RecallOffset,
     get_recall_offset,
@@ -31,17 +30,14 @@ from .searchstate import (
     set_search_state,
     clear_search_state,
 )
-from . import core
 
 __all__ = [
-    "core",
     "User",
     "SubscribeStatus",
     "apply_bind",
     "get_vip",
     "buy_vip",
     "Agent",
-    "LotteryTicket",
     "RecallOffset",
     "get_recall_offset",
     "set_recall_offset",
