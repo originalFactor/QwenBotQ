@@ -29,7 +29,6 @@ from .types import (
     HarnessEvent,
     ModelSpec,
     MissingResponseError,
-    PromptInjection,
     RunRequest,
     RunResult,
 )
@@ -49,7 +48,6 @@ __all__ = [
     "HarnessEvent",
     "ModelSpec",
     "MissingResponseError",
-    "PromptInjection",
     "RunRequest",
     "RunResult",
     "SearchClient",

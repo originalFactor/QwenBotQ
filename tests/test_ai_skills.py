@@ -78,9 +78,12 @@ def test_skill_catalog_is_progressive_and_reading_precedes_business_tools(
             names = {tool.name for tool in info.function_tools}
             assert {"read_skill", "daily_sign_in"} <= names
             assert "mute_group_member" not in names
-            assert info.instructions.startswith("交互指引：")
-            assert "user-economy: 积分和签到流程" in info.instructions
-            assert "专用流程正文" not in info.instructions
+            assert info.instructions == RunRequest.instructions
+            tool = next(
+                tool for tool in info.function_tools if tool.name == "read_skill"
+            )
+            assert "user-economy: 积分和签到流程" in tool.description
+            assert "专用流程正文" not in tool.description
             if step == 1:
                 yield {0: DeltaToolCall("read_skill", '{"name":"user-economy"}')}
             elif step == 2:

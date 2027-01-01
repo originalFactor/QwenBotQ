@@ -17,7 +17,6 @@ from nonebot.adapters.onebot.v11.event import GroupMessageEvent
 from nonebot.adapters.onebot.v11.exception import ActionFailed
 from nonebot.exception import FinishedException
 from pydantic_ai import RunContext
-from pydantic_ai.messages import ImageUrl
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 
@@ -35,7 +34,6 @@ async def verify_message_adapters():
     from qwenbotq.ai import dependencies
     from qwenbotq.ai import plugin as ai_plugin
     from qwenbotq.ai.plugin import (
-        build_user_content,
         describe_event,
         ModelLogger,
         LLMMatcher,
@@ -56,6 +54,7 @@ async def verify_message_adapters():
     bot = Bot(nonebot.get_adapter(Adapter), "100")
     current = MessageSegment.reply(40) + MessageSegment.at(100) + "看一下"
     current += MessageSegment.image("https://example.com/current.png")
+    current += MessageSegment.face(14)
     quoted = MessageSegment.reply(30) + "第一层引用"
     quoted += MessageSegment.at(9)
     quoted += MessageSegment.image("https://example.com/quote.png")
@@ -84,25 +83,17 @@ async def verify_message_adapters():
             ),
         )
     )
-    prompt = build_user_content(event, event.get_plaintext())
-    assert isinstance(prompt, list) and isinstance(prompt[0], str)
-    assert '"message_id":50' in prompt[0] and '"reply_id":40' in prompt[0]
-    assert '"message_id":40' in prompt[0] and '"reply_id":30' in prompt[0]
-    assert '"message_id":30' not in prompt[0]
-    assert "第一层引用" in prompt[0] and '"sender_id":"8"' in prompt[0]
-    assert [part.url for part in prompt[1:] if isinstance(part, ImageUrl)] == [
-        "https://example.com/current.png",
-        "https://example.com/quote.png",
-    ]
-    assert isinstance(
-        build_user_content(event, "仅文本模型", include_images=False), str
-    )
     assert not any(
         p.call.__module__ == "qwenbotq.ai.message_log" for p in _event_preprocessors
     )
     anchor, quoted_message = describe_event(event)
     assert anchor.message_id == 50 and anchor.reply_id == 40
+    assert anchor.text == str(current)
+    assert "[CQ:face,id=14]" in anchor.text
     assert quoted_message is not None and quoted_message.reply_id == 30
+    assert quoted_message.text == str(quoted)
+    assert anchor.images == ["https://example.com/current.png"]
+    assert quoted_message.images == ["https://example.com/quote.png"]
 
     request = RunRequest(
         "g3",
@@ -147,33 +138,113 @@ async def verify_message_adapters():
 
     assert Agent.model_construct(id="旧智能体", prompt="旧提示词").use_send_tool is True
     assert (
-        Agent.model_construct(id="旧智能体", prompt="旧提示词").prompt_injection
-        == "before"
+        Agent.model_construct(id="旧智能体", prompt="旧提示词").register_tools is True
     )
+    with patch.object(Agent, "get_motor_collection", return_value=Mock()):
+        assert (
+            Agent.model_validate(
+                dict(id="兼容智能体", prompt="旧提示词", prompt_injection="none")
+            ).register_tools
+            is False
+        )
+    # Execute the real command handlers without writing deployment documents.
+    agent_record = SimpleNamespace(
+        owner="7", tool_overrides={"abort": False}, insert=AsyncMock(), set=AsyncMock()
+    )
+    documents = Mock(return_value=agent_record)
+    documents.get = AsyncMock(return_value=None)
+    parsed = ai_plugin.add_agent_cmd.parse(
+        "添加智能体 工具助手 测试提示词 --register_tools False --tool send False"
+    )
+    from nonebot_plugin_alconna import Match
+
+    with (
+        patch.object(ai_plugin, "Agent", documents),
+        patch.object(
+            ai_plugin.AddAgentMatcher,
+            "finish",
+            AsyncMock(side_effect=FinishedException),
+        ),
+    ):
+        with pytest.raises(FinishedException):
+            await ai_plugin.add_agent(
+                SimpleNamespace(id="7"),
+                Match("工具助手", True),
+                Match(("测试提示词",), True),
+                parsed,
+                event,
+            )
+    assert agent_record.register_tools is False
+    assert agent_record.tool_overrides == {"abort": False, "send": False}
+    agent_record.insert.assert_awaited_once()
+    documents.get.return_value = agent_record
+    with (
+        patch.object(ai_plugin, "Agent", documents),
+        patch.object(
+            ai_plugin.EditAgentMatcher,
+            "finish",
+            AsyncMock(side_effect=FinishedException),
+        ),
+    ):
+        for option, expected in (
+            ("--tool transfer_coins False", {"tool_overrides.transfer_coins": False}),
+            ("--tool send True", {"tool_overrides.send": True}),
+            (
+                "--tool native:web_search False",
+                {"tool_overrides.native:web_search": False},
+            ),
+            ("--register_tools True", {"register_tools": True}),
+        ):
+            parsed = ai_plugin.edit_agent_cmd.parse(f"修改智能体 工具助手 {option}")
+            assert parsed.matched
+            with pytest.raises(FinishedException):
+                await ai_plugin.edit_agent(
+                    SimpleNamespace(id="7"), Match("工具助手", True), parsed, event
+                )
+            agent_record.set.assert_awaited_with(expected)
+        previous = agent_record.set.await_count
+        parsed = ai_plugin.edit_agent_cmd.parse(
+            "修改智能体 工具助手 --tool bad.name False"
+        )
+        with pytest.raises(FinishedException):
+            await ai_plugin.edit_agent(
+                SimpleNamespace(id="7"), Match("工具助手", True), parsed, event
+            )
+        assert agent_record.set.await_count == previous
     plain_event = event.model_copy(
         update={
-            "message": Message("请回答"),
-            "original_message": Message("请回答"),
+            "message": Message("请回答[文本]&")
+            + MessageSegment.at(9)
+            + MessageSegment.face(14),
+            "original_message": Message("请回答[文本]&")
+            + MessageSegment.at(9)
+            + MessageSegment.face(14),
             "reply": None,
         }
     )
-    for enabled, placement in product((True, False), ("before", "after", "none")):
-        effective_send = enabled and placement != "none"
+    for enabled, registered, send_override in product((True, False), repeat=3):
+        effective_send = enabled and registered and send_override
         for command, text in (
             (ai_plugin.add_agent_cmd, "添加智能体 分段助手 请简洁回答"),
             (ai_plugin.edit_agent_cmd, "修改智能体 分段助手"),
         ):
             parsed = command.parse(
-                f"{text} --use_send_tool {enabled} --prompt_injection {placement}"
+                f"{text} --use_send_tool {enabled} --register_tools {registered} --tool send {send_override}"
             )
             assert parsed.matched, parsed.error_info
             assert parsed.query[bool]("use_send_tool.use_send_tool") is enabled
-            assert parsed.query[str]("prompt_injection.prompt_injection") == placement
-            assert not command.parse(f"{text} --prompt_injection invalid").matched
+            assert parsed.query[bool]("register_tools.register_tools") is registered
+            assert parsed.query[str]("tool.tool_name") == "send"
+            assert parsed.query[bool]("tool.enabled") is send_override
+            assert not command.parse(f"{text} --register_tools invalid").matched
 
         async def run_turn(request, *, on_event):
+            assert request.prompt == (
+                "请回答&#91;文本&#93;&amp;[CQ:at,qq=9][CQ:face,id=14]"
+            )
             assert request.use_send_tool is enabled
-            assert request.prompt_injection == placement
+            assert request.register_tools is registered
+            assert request.tool_overrides == {"send": send_override}
             assert request.send_tool_enabled is effective_send
             assert request.instructions == "自定义提示词"
             assert request.harness_context.user_id == plain_event.get_user_id()
@@ -190,7 +261,10 @@ async def verify_message_adapters():
 
         send = AsyncMock(return_value={"message_id": 90})
         agent = AgentLike(
-            prompt="自定义提示词", use_send_tool=enabled, prompt_injection=placement
+            prompt="自定义提示词",
+            use_send_tool=enabled,
+            register_tools=registered,
+            tool_overrides={"send": send_override},
         )
         with (
             patch.object(ai_plugin, "get_vip", AsyncMock(return_value=(True, None))),
@@ -226,8 +300,8 @@ async def verify_message_adapters():
             ]
             assert all(call.args[0] is plain_event for call in send.await_args_list)
 
-    for enabled, placement in product((True, False), ("before", "after", "none")):
-        effective_send = enabled and placement != "none"
+    for enabled, registered, send_override in product((True, False), repeat=3):
+        effective_send = enabled and registered and send_override
 
         async def failed_turn(request, *, on_event):
             if effective_send:
@@ -238,7 +312,10 @@ async def verify_message_adapters():
         finish = AsyncMock(side_effect=FinishedException)
         warning = Mock()
         agent = AgentLike(
-            prompt="发送测试", use_send_tool=enabled, prompt_injection=placement
+            prompt="发送测试",
+            use_send_tool=enabled,
+            register_tools=registered,
+            tool_overrides={"send": send_override},
         )
         with (
             patch.object(ai_plugin, "get_vip", AsyncMock(return_value=(True, None))),

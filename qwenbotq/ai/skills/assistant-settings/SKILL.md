@@ -22,4 +22,4 @@ description: 理解模型、智能体、会话上下文和AI VIP的区别；查�
 
 清空上下文当前没有业务工具，可告知用户发送“清空上下文”；群聊限群管/群主或超管，私聊可清空自己的会话。清空不删除用户积分或QQ服务端历史，不声称自己已代为清空。
 
-use_send_tool 开启时通过 send 发言，关闭时正文按完整段落流式发送。prompt_injection 可设 before（默认）、after 或 none，选择把精简交互指引与技能目录放在自定义提示词前、后或省略；none 自动关闭 send、abort、read_skill，改为正文流式回复。自定义智能体可用“修改智能体 <名称> --use_send_tool False”或“修改智能体 <名称> --prompt_injection after”调整，由创建者或超管操作；添加、修改、删除智能体当前应使用固定命令，不通过发出命令文字模拟操作。
+主对话系统提示词仅使用智能体的 prompt，不附加交互指引、技能目录或消息上下文；技能目录在 read_skill 工具说明中，上下文可用 get_context 按需读取。register_tools 是所有工具的注册总开关，tool_overrides 按名称开启或关闭每个业务、搜索、send、abort、get_context、read_skill 工具，模型原生工具用 native:web_search 等名称；未列出默认开启，总开关关闭时单项开启无效，开关不能授予业务权限。use_send_tool、总开关或 send 单项关闭时，正文按完整段落流式发送；否则通过 send 发言，漏发保留一次自动重试提示。自定义智能体可用“修改智能体 <名称> --register_tools False”关闭所有工具，或“修改智能体 <名称> --tool transfer_coins False”单独关闭转账，每条命令修改一个工具，由创建者或超管操作。旧配置的 prompt_injection before/after 映射为注册工具，none 映射为关闭工具；新命令使用 register_tools。添加、修改、删除智能体当前应使用固定命令，不通过发出命令文字模拟操作。

@@ -317,7 +317,9 @@ async def main():
 
                     assert type(harness.models["regular"].model) is OpenAIChatModel
                     assert harness.models["regular"].native_tools == ()
-            assert "qq-context" in harness.skills.instructions
+            assert "qq-context" in (
+                harness.skills.toolset.tools["read_skill"].description or ""
+            )
             harness.models["test"] = ModelSpec(
                 TestModel(custom_output_text="离线回答", call_tools=[])
             )

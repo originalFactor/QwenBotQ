@@ -132,7 +132,7 @@ def test_zero_anchor_never_requests_latest_and_cq_string_uses_adapter_validation
         bot.get_msg.return_value = data
         message = await service.get_message(5, 0)
         assert message.reply_id == 4 and message.mentions == ["9"]
-        assert message.text == "引用内容"
+        assert message.text == "[CQ:reply,id=4]引用内容[CQ:at,qq=9]"
 
     asyncio.run(scenario())
 

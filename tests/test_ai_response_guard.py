@@ -57,10 +57,9 @@ def assert_reminder(messages):
     assert "abort" in reminder
 
 
-@pytest.mark.parametrize("placement", ["before", "after"])
 @pytest.mark.parametrize("resolution", ["send", "abort", "ignore"])
 def test_missing_send_gets_one_reminder_and_checks_only_the_current_run(
-    placement, resolution
+    resolution,
 ):
     async def scenario():
         service = AsyncMock()
@@ -85,6 +84,7 @@ def test_missing_send_gets_one_reminder_and_checks_only_the_current_run(
         async def stream(messages, info):
             nonlocal step
             step += 1
+            assert info.instructions == "仅调用方提示词"
             if step == 1:
                 yield "只写正文，用户不会收到"
             elif step == 2:
@@ -105,7 +105,7 @@ def test_missing_send_gets_one_reminder_and_checks_only_the_current_run(
 
         harness = harness_for(stream, messages=service, store=store)
         try:
-            request = RunRequest("u7", "7", "test", "hi", prompt_injection=placement)
+            request = RunRequest("u7", "7", "test", "hi", instructions="仅调用方提示词")
             if resolution == "ignore":
                 with pytest.raises(
                     MissingResponseError, match="^模型未能正常回应，请联系开发者$"
@@ -187,6 +187,45 @@ def test_reminder_does_not_override_the_request_budget():
             assert step == 1
             service.send.assert_not_awaited()
             assert not (await harness.store.load("u7")).messages
+        finally:
+            await harness.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_reminder_does_not_suggest_a_disabled_abort_tool():
+    async def scenario():
+        step = 0
+        service = AsyncMock()
+        service.send.return_value = SentMessage(message_id=90)
+
+        async def stream(messages, info):
+            nonlocal step
+            step += 1
+            assert not info.output_tools
+            assert info.instructions == "原始指令"
+            if step == 1:
+                yield "未发送"
+            elif step == 2:
+                reminder = str(messages[-1].parts)
+                assert "必须实际调用 send" in reminder and "abort" not in reminder
+                yield {0: DeltaToolCall("send", '{"text":"收到"}')}
+            else:
+                yield "完成"
+
+        harness = harness_for(stream, messages=service)
+        try:
+            await harness.run(
+                RunRequest(
+                    "u7",
+                    "7",
+                    "test",
+                    "hi",
+                    instructions="原始指令",
+                    tool_overrides={"abort": False},
+                )
+            )
+            service.send.assert_awaited_once_with("收到", None)
         finally:
             await harness.aclose()
 

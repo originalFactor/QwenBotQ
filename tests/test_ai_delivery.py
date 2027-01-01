@@ -50,7 +50,7 @@ def test_agent_delivery_setting_defaults_and_round_trips():
     assert prompts["unsafe"]["use_send_tool"] is False
 
 
-def test_delivery_switch_filters_only_send_and_prepends_matching_instructions():
+def test_delivery_switch_filters_only_send_without_changing_instructions():
     async def scenario():
         messages = AsyncMock()
         messages.send.return_value = SentMessage(message_id=90)
@@ -60,13 +60,7 @@ def test_delivery_switch_filters_only_send_and_prepends_matching_instructions():
             names = {tool.name for tool in info.function_tools}
             assert ("send" in names) == enabled
             assert {"get_message", "get_recent_messages"} <= names
-            assert info.instructions.startswith("交互指引：")
-            guidance, _, _ = info.instructions.partition("自定义智能体提示词")
-            if enabled:
-                assert "send" in guidance and "正文仅写日志" in guidance
-            else:
-                assert "正文按空行分段发送" in guidance
-                assert "日志" not in info.instructions
+            assert info.instructions == "自定义智能体提示词"
             if enabled and not any(
                 getattr(part, "tool_name", None) == "send" for part in history[-1].parts
             ):

@@ -88,7 +88,7 @@ def describe_message(
         message_id=message_id,
         sender_id=sender_id,
         time=time,
-        text=message.extract_plain_text(),
+        text=str(message),
         reply_id=(int(replies[0].data["id"]) if replies else reply_id),
         mentions=[str(s.data["qq"]) for s in message["at"]],
         images=[

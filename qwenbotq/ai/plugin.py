@@ -7,7 +7,8 @@
 
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timezone
-from typing import Annotated, Any, NoReturn, cast
+import re
+from typing import Annotated, Any, NoReturn
 
 from arclet.alconna import Alconna, Args, Option, Arparma
 from httpx2 import HTTPError
@@ -25,7 +26,6 @@ from nonebot.permission import SUPERUSER
 from nonebot.rule import Rule
 from nonebot_plugin_alconna import MultiVar, on_alconna, Match
 from pydantic_ai.exceptions import AgentRunError
-from pydantic_ai.messages import ImageUrl, UserContent
 from pydantic_ai.settings import ModelSettings
 
 from ..application import Help
@@ -64,7 +64,6 @@ from .types import (
     AgentRequestError,
     HarnessEvent,
     MissingResponseError,
-    PromptInjection,
 )
 
 Help.append_help("""
@@ -122,30 +121,6 @@ def describe_event(event: MessageEvent) -> tuple[ChatMessage, ChatMessage | None
         else None
     )
     return current, quoted
-
-
-def build_user_content(
-    event: MessageEvent,
-    prompt: str,
-    *,
-    include_images: bool = True,
-) -> str | list[UserContent]:
-    """Include exactly one quoted message, retaining IDs for explicit lookup."""
-    current, quoted = describe_event(event)
-    current = current.model_copy(update={"text": prompt})
-    parts = ["当前消息：\n" + current.model_dump_json()]
-    images = list(current.images)
-    if quoted is not None:
-        parts.append(
-            "引用消息（depth=1，更深引用请通过 reply_id 查询）：\n"
-            + quoted.model_dump_json()
-        )
-        images.extend(quoted.images)
-    text = "\n\n".join(parts)
-    native_images = (
-        [ImageUrl(url) for url in dict.fromkeys(images)] if include_images else []
-    )
-    return [text, *native_images] if native_images else text
 
 
 LLMMatcher = on_message(rule=Rule(strict_to_me, not_from_bot, has_text), priority=20)
@@ -238,7 +213,7 @@ async def llm(
             raise delivery_error(error) from error
         sent_message_id(result)
 
-    send_tool_enabled = agent.use_send_tool and agent.prompt_injection != "none"
+    send_tool_enabled = agent.send_tool_enabled
     observer = ModelLogger(None if send_tool_enabled else send_paragraph)
     bound = harness.bind(
         HarnessContext(
@@ -258,17 +233,14 @@ async def llm(
     )
     try:
         await bound.run(
-            build_user_content(
-                event,
-                prompt,
-                include_images=models[user.model].support_images,
-            ),
+            str(event.message).strip(),
             model=user.model,
             instructions=agent.prompt,
             model_settings=settings,
             unsafe=agent.unsafe,
             use_send_tool=agent.use_send_tool,
-            prompt_injection=agent.prompt_injection,
+            register_tools=agent.register_tools,
+            tool_overrides=agent.tool_overrides,
             on_event=observer,
         )
     except AgentRequestError as error:
@@ -481,9 +453,14 @@ add_agent_cmd = Alconna(
         help_text="是否通过 send 工具发言",
     ),
     Option(
-        "--prompt_injection",
-        Args["prompt_injection", PromptInjection],
-        help_text="提示词注入位置：before、after 或 none",
+        "--register_tools",
+        Args["register_tools", bool],
+        help_text="是否注册本轮工具",
+    ),
+    Option(
+        "--tool",
+        Args["tool_name", str]["enabled", bool],
+        help_text="按名称启用或禁用单个工具",
     ),
     Option(
         "--unsafe|-u",
@@ -514,7 +491,8 @@ async def add_agent(
             "  -m/--max_tokens <值> —— 最大输出长度\n"
             "  -T/--thinking —— 是否开启思考模式 (默认False)\n"
             "  --use_send_tool <值> —— 使用 send 工具发言，False 时按完整段落流式发送 (默认True)\n"
-            "  --prompt_injection <before|after|none> —— 提示词注入位置 (默认before，none自动关闭send等交互工具)\n"
+            "  --register_tools <True|False> —— 是否注册工具 (默认True)\n"
+            "  --tool <工具名> <True|False> —— 启用或禁用单个工具\n"
             "  -u/--unsafe <值> —— 标记为 unsafe（私聊默认允许，群聊需超管授权，默认False)\n",
             at_sender=at_sender(event),
         )
@@ -544,8 +522,12 @@ async def add_agent(
         agent.unsafe = u
     if (s := arp.query[bool]("use_send_tool.use_send_tool")) is not None:
         agent.use_send_tool = s
-    if (placement := arp.query[str]("prompt_injection.prompt_injection")) is not None:
-        agent.prompt_injection = cast(PromptInjection, placement)
+    if (enabled := arp.query[bool]("register_tools.register_tools")) is not None:
+        agent.register_tools = enabled
+    if (tool_name := arp.query[str]("tool.tool_name")) is not None:
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_:-]*", tool_name) is None:
+            await AddAgentMatcher.finish("工具名称格式无效。")
+        agent.tool_overrides[tool_name] = bool(arp.query[bool]("tool.enabled"))
     await agent.insert()
     await AddAgentMatcher.finish(
         f"\n已成功添加智能体 {agent_name.result}",
@@ -613,9 +595,14 @@ edit_agent_cmd = Alconna(
         help_text="是否通过 send 工具发言",
     ),
     Option(
-        "--prompt_injection",
-        Args["prompt_injection", PromptInjection],
-        help_text="提示词注入位置：before、after 或 none",
+        "--register_tools",
+        Args["register_tools", bool],
+        help_text="是否注册本轮工具",
+    ),
+    Option(
+        "--tool",
+        Args["tool_name", str]["enabled", bool],
+        help_text="按名称启用或禁用单个工具",
     ),
     Option(
         "--unsafe|-u",
@@ -646,7 +633,8 @@ async def edit_agent(
             "  -m/--max_tokens <值> —— 最大输出长度\n"
             "  -T/--thinking —— 是否开启思考模式 (默认False)\n"
             "  --use_send_tool <值> —— 使用 send 工具发言，False 时按完整段落流式发送 (默认True)\n"
-            "  --prompt_injection <before|after|none> —— 提示词注入位置 (默认before，none自动关闭send等交互工具)\n"
+            "  --register_tools <True|False> —— 是否注册工具 (默认True)\n"
+            "  --tool <工具名> <True|False> —— 启用或禁用单个工具\n"
             "  -u/--unsafe <值> —— 标记为 unsafe（私聊默认允许，群聊需超管授权，默认False)\n",
             at_sender=at_sender(event),
         )
@@ -682,8 +670,12 @@ async def edit_agent(
         updates["unsafe"] = u
     if (s := arp.query[bool]("use_send_tool.use_send_tool")) is not None:
         updates["use_send_tool"] = s
-    if (placement := arp.query[str]("prompt_injection.prompt_injection")) is not None:
-        updates["prompt_injection"] = placement
+    if (enabled := arp.query[bool]("register_tools.register_tools")) is not None:
+        updates["register_tools"] = enabled
+    if (tool_name := arp.query[str]("tool.tool_name")) is not None:
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_:-]*", tool_name) is None:
+            await EditAgentMatcher.finish("工具名称格式无效。")
+        updates[f"tool_overrides.{tool_name}"] = bool(arp.query[bool]("tool.enabled"))
 
     if not updates:
         await EditAgentMatcher.finish(

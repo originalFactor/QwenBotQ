@@ -18,7 +18,7 @@ from types import UnionType
 from typing import Any, Union, get_args, get_origin
 
 # external imports
-from pydantic import BaseModel
+from pydantic import AliasChoices, BaseModel
 from pydantic_core import PydanticUndefined
 from ruamel.yaml import YAML
 
@@ -78,13 +78,26 @@ def fill_missing(model: type[BaseModel], data: dict) -> bool:
     for name, field in model.model_fields.items():
         if field.exclude:
             continue
-        if name not in data:
+        aliases = field.validation_alias
+        key = (
+            next(
+                (
+                    alias
+                    for alias in aliases.choices
+                    if isinstance(alias, str) and alias in data
+                ),
+                name,
+            )
+            if isinstance(aliases, AliasChoices)
+            else name
+        )
+        if key not in data:
             value = _default_value(field)
             if value is not _UNSET:
                 data[name] = value
                 changed = True
             continue
-        if _fill_value(field, data[name]):
+        if _fill_value(field, data[key]):
             changed = True
     return changed
 

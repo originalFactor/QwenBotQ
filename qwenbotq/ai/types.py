@@ -5,7 +5,7 @@
 
 """Request, result and event types, independent of NoneBot."""
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -17,8 +17,6 @@ from pydantic_ai.usage import RunUsage
 
 from ..services.contracts import InvocationContext
 from .context import HarnessContext
-
-PromptInjection = Literal["before", "after", "none"]
 
 
 @dataclass(frozen=True)
@@ -41,11 +39,19 @@ class RunRequest:
     unsafe: bool = False
     context: InvocationContext | None = None
     use_send_tool: bool = True
-    prompt_injection: PromptInjection = "before"
+    register_tools: bool = True
+    tool_overrides: Mapping[str, bool] = field(default_factory=dict)
+
+    def tool_enabled(self, name: str) -> bool:
+        return (
+            self.register_tools
+            and self.tool_overrides.get(name, True)
+            and (name != "send" or self.use_send_tool)
+        )
 
     @property
     def send_tool_enabled(self) -> bool:
-        return self.use_send_tool and self.prompt_injection != "none"
+        return self.tool_enabled("send")
 
     @property
     def harness_context(self) -> HarnessContext:

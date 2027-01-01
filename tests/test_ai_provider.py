@@ -133,8 +133,7 @@ def test_openai_compatible_provider_stream_and_settings(
             instructions = next(
                 m["content"] for m in payloads[0]["messages"] if m["role"] == "system"
             )
-            assert instructions.startswith("交互指引：")
-            assert instructions.endswith("\n当前指令")
+            assert instructions == "当前指令"
             assert any(t["function"]["name"] == "abort" for t in payloads[0]["tools"])
             await harness.aclose()
             assert not http.is_closed  # Injected clients remain caller-owned.

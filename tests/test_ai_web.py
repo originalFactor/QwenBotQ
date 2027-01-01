@@ -313,9 +313,9 @@ def test_optional_tool_visibility_and_legacy_search(search_enabled, fetch_enable
             ),
             toolsets=[default_toolset],
         )
-        # prompt_injection=none still exposes ordinary search and fetch tools.
+        # Disabling send does not affect ordinary search and fetch tools.
         await harness.run(
-            RunRequest("u1", "1", "test", "test", prompt_injection="none")
+            RunRequest("u1", "1", "test", "test", tool_overrides={"send": False})
         )
         await harness.aclose()
 

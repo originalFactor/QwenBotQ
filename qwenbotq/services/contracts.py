@@ -33,7 +33,7 @@ class InvocationContext:
 
 
 class ChatMessage(BaseModel):
-    """One message without implicitly expanding its reply chain."""
+    """One message with CQ-formatted text and no implicit reply expansion."""
 
     message_id: int
     sender_id: str

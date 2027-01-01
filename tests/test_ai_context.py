@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from pydantic_ai import RunContext
-from pydantic_ai.messages import ToolReturnPart
+from pydantic_ai.messages import ImageUrl, ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel as OfflineModel
 from pydantic_ai.settings import ModelSettings
@@ -31,6 +31,203 @@ from qwenbotq.ai import (
     business_toolset,
 )
 from qwenbotq.services.contracts import ChatMessage
+from qwenbotq.ai.history import decode_history, encode_history
+
+
+@pytest.mark.parametrize("register_tools", [False, True])
+@pytest.mark.parametrize("support_images", [False, True])
+def test_context_is_handled_outside_user_content_for_bound_and_direct_runs(
+    register_tools, support_images
+):
+    async def scenario():
+        prompt = "看看[CQ:at,qq=9][CQ:image,file=https://example.com/current.png][CQ:face,id=14]"
+        anchor = ChatMessage(
+            message_id=50,
+            sender_id="7",
+            time=datetime.now(timezone.utc),
+            text=prompt,
+            reply_id=40,
+            images=["https://example.com/current.png"],
+        )
+        quote = anchor.model_copy(
+            update={
+                "message_id": 40,
+                "sender_id": "8",
+                "reply_id": 30,
+                "text": "第一层引用[CQ:reply,id=30][CQ:at,qq=10]",
+                "images": [
+                    "https://example.com/current.png",
+                    "https://example.com/quote.png",
+                ],
+            }
+        )
+        context = HarnessContext(
+            "g3",
+            "7",
+            InvocationContext(
+                "100",
+                message_id=50,
+                reply_id=40,
+                message_anchor=anchor,
+                quoted_message=quote,
+            ),
+        )
+        requests = []
+        expected_prompt = prompt
+        current_context = context
+
+        async def stream(messages, info):
+            user = messages[-1].parts[0]
+            assert isinstance(user, UserPromptPart)
+            if support_images and current_context is context:
+                assert user.content == [
+                    prompt,
+                    ImageUrl("https://example.com/current.png"),
+                    ImageUrl("https://example.com/quote.png"),
+                ]
+            else:
+                assert user.content == expected_prompt
+            assert info.instructions == "调用方提示词"
+            assert {tool.name for tool in info.function_tools} == (
+                {"get_context"} if register_tools else set()
+            )
+            yield "已查看"
+
+        def dependencies(request):
+            requests.append(request)
+            return AgentDependencies(
+                request.session_id, request.user_id, invocation=request.context
+            )
+
+        harness = AgentHarness(
+            models={
+                "test": ModelSpec(
+                    FunctionModel(stream_function=stream), support_images=support_images
+                )
+            },
+            store=MemoryConversationStore(),
+            deps_type=AgentDependencies,
+            dependencies=dependencies,
+        )
+        try:
+            for bound in (True, False):
+                if bound:
+                    await harness.bind(context).run(
+                        prompt,
+                        model="test",
+                        instructions="调用方提示词",
+                        register_tools=register_tools,
+                    )
+                else:
+                    # Explicit native images are retained once and caller input is unchanged.
+                    content = (
+                        [prompt, ImageUrl("https://example.com/current.png")]
+                        if support_images
+                        else prompt
+                    )
+                    await harness.run(
+                        RunRequest(
+                            "g3",
+                            "7",
+                            "test",
+                            content,
+                            instructions="调用方提示词",
+                            context=context.invocation,
+                            register_tools=register_tools,
+                        )
+                    )
+                    assert content == (
+                        [prompt, ImageUrl("https://example.com/current.png")]
+                        if support_images
+                        else prompt
+                    )
+            assert requests[0].prompt == prompt
+            assert all(request.harness_context == context for request in requests)
+            saved = await harness.store.load("g3")
+            assert all(
+                not message.instructions
+                for message in saved.messages
+                if isinstance(message, ModelRequest)
+            )
+            assert "第一层引用" not in repr(saved.messages)
+            expected_prompt = "另一位群成员"
+            current_context = HarnessContext("g3", "9", InvocationContext("100"))
+            await harness.bind(current_context).run(
+                expected_prompt,
+                model="test",
+                instructions="调用方提示词",
+                register_tools=register_tools,
+            )
+        finally:
+            await harness.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_context_tool_returns_only_the_current_invocation_without_prompt_injection():
+    async def scenario():
+        quote = ChatMessage(
+            message_id=40,
+            sender_id="8",
+            time=datetime.now(timezone.utc),
+            text="引用内容" * 100,
+        )
+        context = HarnessContext(
+            "g3", "7", InvocationContext("100", quoted_message=quote)
+        )
+        step = 0
+
+        async def stream(messages, info):
+            nonlocal step
+            step += 1
+            assert info.instructions == "仅原始提示词"
+            if step == 1:
+                yield {0: DeltaToolCall("get_context", "{}")}
+            else:
+                part = next(
+                    part
+                    for part in messages[-1].parts
+                    if isinstance(part, ToolReturnPart)
+                )
+                assert part.content == context
+                assert isinstance(part.content, HarnessContext)
+                assert part.content.quoted_message == quote
+                yield "完成"
+
+        harness = AgentHarness(
+            models={
+                "test": ModelSpec(
+                    FunctionModel(stream_function=stream),
+                )
+            },
+            store=MemoryConversationStore(),
+            deps_type=AgentDependencies,
+            dependencies=lambda request: AgentDependencies(
+                request.session_id, request.user_id, invocation=request.context
+            ),
+        )
+        try:
+            result = await harness.bind(context).run(
+                "短问题", model="test", instructions="仅原始提示词"
+            )
+            assert result.usage.tool_calls == 1
+            restored = decode_history(encode_history(result.messages), "pydantic-ai")
+            result_part = next(
+                part
+                for message in restored
+                for part in message.parts
+                if isinstance(part, ToolReturnPart) and part.tool_name == "get_context"
+            )
+            assert isinstance(result_part.content, dict)
+            assert result_part.content["user_id"] == "7"
+            assert (
+                result_part.content["invocation"]["quoted_message"]["text"]
+                == quote.text
+            )
+        finally:
+            await harness.aclose()
+
+    asyncio.run(scenario())
 
 
 def test_bound_context_reaches_tools_and_is_isolated_across_users_and_sessions():
@@ -257,7 +454,8 @@ def test_bound_run_forwards_options_and_preserves_existing_validation():
                 model_settings=settings,
                 unsafe=True,
                 use_send_tool=False,
-                prompt_injection="after",
+                register_tools=False,
+                tool_overrides={"abort": False},
             )
             request = requests[0]
             assert request.harness_context == context
@@ -267,7 +465,8 @@ def test_bound_run_forwards_options_and_preserves_existing_validation():
                 and request.model_settings is not settings
             )
             assert request.unsafe and not request.use_send_tool
-            assert request.prompt_injection == "after"
+            assert not request.register_tools
+            assert request.tool_overrides == {"abort": False}
             assert context.bot_id is None and context.message_id is None
             assert context.message_anchor is None and context.quoted_message is None
             assert not context.is_superuser and not context.is_group_admin

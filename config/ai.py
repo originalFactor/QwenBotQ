@@ -5,9 +5,18 @@
 
 "大模型配置模型"
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    Field,
+    StrictBool,
+    StringConstraints,
+    field_validator,
+)
+
+ToolName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_:-]*$")]
 
 
 class AgentLike(BaseModel):
@@ -19,7 +28,28 @@ class AgentLike(BaseModel):
     thinking: bool = False
     unsafe: bool = False
     use_send_tool: bool = True
-    prompt_injection: Literal["before", "after", "none"] = "before"
+    register_tools: StrictBool = Field(
+        default=True,
+        validation_alias=AliasChoices("register_tools", "prompt_injection"),
+    )
+    tool_overrides: dict[ToolName, StrictBool] = Field(default_factory=dict)
+
+    @field_validator("register_tools", mode="before")
+    @classmethod
+    def legacy_tool_registration(cls, value):
+        if value in ("before", "after"):
+            return True
+        if value == "none":
+            return False
+        return value
+
+    @property
+    def send_tool_enabled(self) -> bool:
+        return (
+            self.register_tools
+            and self.use_send_tool
+            and self.tool_overrides.get("send", True)
+        )
 
 
 class LLMApiConfig(BaseModel):

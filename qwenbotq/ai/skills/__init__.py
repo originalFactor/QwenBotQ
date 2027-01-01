@@ -40,26 +40,29 @@ class SkillLibrary:
             self._skills[skill.name] = skill
         self.toolset = FunctionToolset[Any](id="skills", max_retries=2)
 
-        @self.toolset.tool_plain
+        @self.toolset.tool_plain(description=self._description())
         async def read_skill(name: str) -> str:
             """读取技能目录中的概念说明、操作方式和流程，执行相关任务前按需阅读。
 
             Args:
-                name: 系统提示词中列出的技能名称，不接受文件路径。
+                name: 本工具说明中列出的技能名称，不接受文件路径。
             """
             skill = self._skills.get(name)
             if skill is None:
-                raise ModelRetry("未知技能，请使用当前系统提示词技能目录中列出的名称。")
+                raise ModelRetry("未知技能，请使用 read_skill 工具说明中列出的名称。")
             return skill.content
 
-    @property
-    def instructions(self) -> str:
-        if not self._skills:
-            return ""
+    def __bool__(self) -> bool:
+        return bool(self._skills)
+
+    def _description(self) -> str:
         catalog = "\n".join(
             f"- {skill.name}: {skill.description}" for skill in self._skills.values()
         )
-        return "运行技能（按需调用 read_skill）：\n" + catalog
+        return (
+            "读取运行技能中的概念说明、操作方式和流程，执行相关任务前按需阅读。\n"
+            "name 必须是以下目录中的技能名称，不接受文件路径：\n" + catalog
+        )
 
 
 def load_builtin_skills() -> tuple[Skill, ...]:
