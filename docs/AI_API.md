@@ -37,6 +37,8 @@
 
 `send(text, reply_to=None)` 是模型向 QQ 用户回复的入口。工具执行时立即发送，无须等待整轮完成，可以在后续工具之前先发送进展，也可以分多次发送结果。默认不引用消息；指定 `reply_to` 时先验证目标在当前会话内，不自动串起回复链。发送内容作为纯文本处理，不解析模型生成的 CQ 码。工具返回 `SentMessage(message_id, reply_id)`，供模型后续引用。模型正文由适配层按响应写入日志，`answer`、`completed`、摘要和 abort 事件均不会自动发送；如果模型没有调用 `send`，不会用正文补发回答。发送和消息查询与其他普通工具共用调用次数及超时预算。
 
+发送请求只传与当前会话对应的 `user_id` 或 `group_id`，另一目标字段直接省略。消息内容／引用范围等 `FeatureError` 仍可反馈模型修正；OneBot `ActionFailed`、`NetworkError`、`ApiNotAvailable` 或无效发送回执会转为 `MessageDeliveryError`，保留异常原因并立即中断，不转换成 ModelRetry，不继续同响应的发送工具或再请求模型改写重发。该异常也从 `qwenbotq.ai` 导出。QQ 处理器记录 `AI 消息发送失败 [会话ID]`，包含 retcode、message、wording、msg 中已提供的诊断字段或网络原因，不打印完整回包；随后直接结束，不另发失败提示。超管告警转发是独立且有去重的机制，仍可能产生发送调用。网络异常或缺少有效消息ID时结果未知，不能据此认为原消息未送达。
+
 输入用类型化消息记录表达当前消息及一层引用，保留 `message_id`、`sender_id`、`reply_id`、文本、真实 @ 和图片地址。支持视觉的模型同时收到当前及直接引用消息的原生图片内容。输入不会继续追踪引用链。`get_message(message_id, depth=1)` 按 ID 查看本会话消息，`depth` 表示额外展开的引用边数，范围0到5；每层都验证范围，无法读取的引用以 `reply_unavailable` 标记，`reply_id` 仍保留。
 
 `get_recent_messages(count=20)` 从 OneBot 服务端返回本会话最近1到100条消息，按先后顺序排列；包含触发消息，排除之后到达的消息以及本轮新发的回复。触发 ID 固定作为历史接口的 `message_seq`，因此排队和模型执行都不会移动锚点。QQ 消息 ID 只用于定位，不参与大小排序。群聊和私聊历史分别依赖 NapCat 兼容的 `get_group_msg_history`／`get_friend_msg_history` 扩展；服务端不支持、记录不再可用或锚点丢失时返回明确错误，不改查最新消息。返回每条消息保留引用 ID，不隐式展开引用。详见 [OneBot 协议与适配器调查](ONEBOT_HISTORY.md)。

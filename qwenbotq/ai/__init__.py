@@ -7,7 +7,7 @@
 
 from .harness import AgentHarness
 from .feature_tools import business_toolset
-from ..services.contracts import InvocationContext
+from ..services.contracts import InvocationContext, MessageDeliveryError
 from .history import Conversation, ConversationStore, MemoryConversationStore
 from .service import get_harness
 from .tools import AgentDependencies, SearchClient, WebSearchResult, default_toolset
@@ -28,6 +28,7 @@ __all__ = [
     "Conversation",
     "ConversationStore",
     "MemoryConversationStore",
+    "MessageDeliveryError",
     "EventHandler",
     "HarnessEvent",
     "ModelSpec",

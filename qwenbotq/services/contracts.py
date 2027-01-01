@@ -16,6 +16,10 @@ class FeatureError(ValueError):
     """An expected business rejection suitable for model feedback."""
 
 
+class MessageDeliveryError(RuntimeError):
+    """Delivery failed or its outcome is unknown; never ask the model to resend."""
+
+
 @dataclass(frozen=True)
 class InvocationContext:
     bot_id: str

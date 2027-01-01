@@ -40,7 +40,7 @@ from ..bot_utils import (
     is_group_admin_or_owner,
 )
 from ..settings import config
-from ..services.contracts import ChatMessage, InvocationContext
+from ..services.contracts import ChatMessage, InvocationContext, MessageDeliveryError
 from ..services.messages import describe_message
 from .harness import AgentHarness
 from .integration import get_sysprompt, blocked_by_unsafe
@@ -228,6 +228,12 @@ async def llm(
         )
     except AgentRequestError as error:
         await LLMMatcher.finish(reply_segment(event.message_id) + str(error))
+    except MessageDeliveryError as error:
+        logger.warning("AI 消息发送失败 [{}]：{}", session_id, error)
+        # The delivery path itself failed. Do not replay the text or send an
+        # automatic error reply over that same path. Log notices remain bounded
+        # by their own deduplication and silent sending-failure handling.
+        await LLMMatcher.finish()
     except TimeoutError:
         await LLMMatcher.finish(
             reply_segment(event.message_id) + "本轮处理超时，请稍后重试。"

@@ -10,11 +10,13 @@ from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from nonebot.adapters.onebot.v11 import Message, MessageSegment
-from nonebot.adapters.onebot.v11.exception import ActionFailed
+from nonebot.adapters.onebot.v11.exception import ActionFailed, NetworkError
+from nonebot.exception import ApiNotAvailable
 
 from .contracts import (
     ChatMessage,
     FeatureError,
+    MessageDeliveryError,
     MessageSource,
     MessageView,
     SentMessage,
@@ -35,6 +37,41 @@ class MessageBot(Protocol):
         group_id: int | None = None,
         auto_escape: bool = False,
     ) -> dict[str, Any]: ...
+
+
+def delivery_error(
+    error: ActionFailed | NetworkError | ApiNotAvailable,
+) -> MessageDeliveryError:
+    """Keep actionable protocol diagnostics without dumping the response payload."""
+    if isinstance(error, ActionFailed):
+        details = ", ".join(
+            f"{key}={str(error.info[key])[:500]!r}"
+            for key in ("retcode", "message", "wording", "msg")
+            if error.info.get(key) is not None
+        )
+        return MessageDeliveryError(
+            f"OneBot send_msg 被拒绝（ActionFailed）：{details or '服务端未提供错误原因'}"
+        )
+    if isinstance(error, NetworkError):
+        return MessageDeliveryError(
+            f"OneBot send_msg 网络异常（NetworkError），发送结果不确定，已停止重发：{error.msg}"
+        )
+    return MessageDeliveryError(
+        "OneBot send_msg 不可用（ApiNotAvailable），请检查机器人连接。"
+    )
+
+
+def sent_message_id(result: Any) -> int:
+    """Validate a receipt without treating missing confirmation as safe to retry."""
+    try:
+        value = result["message_id"]
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            raise ValueError("Invalid message_id type")
+        return int(value)
+    except (KeyError, TypeError, ValueError) as error:
+        raise MessageDeliveryError(
+            "OneBot send_msg 返回的 message_id 无效，发送结果不确定，已停止重发。"
+        ) from error
 
 
 def describe_message(
@@ -78,17 +115,19 @@ class MessageService:
         if reply_to is not None:
             await self.source.get(reply_to)
             message = MessageSegment.reply(reply_to) + message
-        group = self.session_id.startswith("g")
+        peer_id = int(self.session_id[1:])
         try:
-            result = await self.bot.send_msg(
-                message_type="group" if group else "private",
-                group_id=int(self.session_id[1:]) if group else None,
-                user_id=None if group else int(self.session_id[1:]),
-                message=message,
-            )
-        except ActionFailed as error:
-            raise FeatureError("消息发送失败，请检查内容或稍后再试。") from error
-        message_id = int(result["message_id"])
+            if self.session_id.startswith("g"):
+                result = await self.bot.send_msg(
+                    message_type="group", group_id=peer_id, message=message
+                )
+            else:
+                result = await self.bot.send_msg(
+                    message_type="private", user_id=peer_id, message=message
+                )
+        except (ActionFailed, NetworkError, ApiNotAvailable) as error:
+            raise delivery_error(error) from error
+        message_id = sent_message_id(result)
         self.source.remember(
             describe_message(
                 message_id,
