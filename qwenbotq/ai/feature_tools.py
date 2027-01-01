@@ -138,7 +138,11 @@ async def get_user_info(
     ctx: RunContext[AgentDependencies],
     user_id: UserId | None = None,
 ) -> UserInfo:
-    """查询用户的积分、签到、模型与今日绑定；不指定用户则查询当前发送者。"""
+    """查询用户的积分、签到、模型与今日绑定。
+
+    Args:
+        user_id: 要查询的其他用户QQ号；查询自己时省略，当前发送者已自动注入。
+    """
     assert ctx.deps.users is not None
     return await ctx.deps.users.info(user_id)
 
@@ -210,7 +214,12 @@ async def mute_group_member(
     user_id: UserId,
     seconds: Annotated[int, Field(ge=0, le=2592000)] = 3600,
 ) -> str:
-    """按管理员明确请求禁言当前群成员，秒数为0时解除禁言。"""
+    """按管理员明确请求禁言当前群成员，当前群和管理员身份已自动注入。
+
+    Args:
+        user_id: 被禁言或解禁的目标成员QQ号。
+        seconds: 禁言秒数，0 表示解除禁言。
+    """
     assert ctx.deps.group is not None
     return await ctx.deps.group.mute(user_id, seconds)
 
@@ -221,7 +230,12 @@ async def kick_group_member(
     user_id: UserId,
     reject_rejoin: bool = False,
 ) -> str:
-    """按管理员明确请求踢出当前群成员；只有明确要求封禁时才拒绝再次加入。"""
+    """按管理员明确请求踢出当前群成员，当前群和管理员身份已自动注入。
+
+    Args:
+        user_id: 要踢出的目标成员QQ号。
+        reject_rejoin: 只有用户明确要求禁止再次加入时才设为 True。
+    """
     assert ctx.deps.group is not None
     return await ctx.deps.group.kick(user_id, reject_rejoin)
 

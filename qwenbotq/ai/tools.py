@@ -5,7 +5,7 @@
 
 """Declarative tools and typed dependencies shared by the default harness."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Protocol
 
 from pydantic import BaseModel, Field
@@ -20,9 +20,11 @@ from ..services.contracts import (
     GalleryActions,
     GroupActions,
     HelpActions,
+    InvocationContext,
     MessageActions,
     UserActions,
 )
+from .context import HarnessContext
 
 
 class SearchPage(BaseModel):
@@ -64,6 +66,12 @@ class AgentDependencies:
     can_manage_session: bool = False
     recalls_available: bool = False
     messages: MessageActions | None = None
+    invocation: InvocationContext | None = field(default=None, kw_only=True)
+
+    @property
+    def context(self) -> HarnessContext:
+        """Current actor and session; native RunContext keeps these out of schemas."""
+        return HarnessContext(self.session_id, self.user_id, self.invocation)
 
 
 default_toolset = FunctionToolset[AgentDependencies](id="qwenbotq", max_retries=2)

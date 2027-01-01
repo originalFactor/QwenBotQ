@@ -169,6 +169,9 @@ async def verify_services():
     )
     with patch.object(dependencies, "get_bot", return_value=real_bot):
         deps = dependencies.build_dependencies(request, None)
+        assert deps.context == request.harness_context
+        assert deps.context.user_id == "1" and deps.context.group_id == "777"
+        assert deps.context.bot_id == "100"
         assert isinstance(deps.users, UserService) and deps.users.user_id == "1"
         assert isinstance(deps.group, GroupService) and deps.group.group_id == 777
         assert deps.admin is None and not deps.can_moderate
@@ -197,6 +200,16 @@ async def verify_services():
             context=InvocationContext("100", is_superuser=True),
         )
         privileged = dependencies.build_dependencies(admin_request, None)
+        assert privileged.context.group_id is None
+        assert privileged.context.user_id == "123" and privileged.context.is_superuser
         assert privileged.group is None and privileged.admin is not None
         names = await business_toolset.get_tools(replace(ctx, deps=privileged))
         assert "renew_ai_vip" in names and "list_recall_listeners" in names
+    # Supplying only identity must not resolve a bot or grant business authority.
+    with patch.object(dependencies, "get_bot", side_effect=AssertionError):
+        untrusted = dependencies.build_dependencies(
+            replace(request, context=None), None
+        )
+        assert untrusted.context.bot_id is None
+        assert not untrusted.context.is_superuser
+        assert untrusted.users is None and untrusted.group is None

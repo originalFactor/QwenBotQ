@@ -121,6 +121,8 @@ Harness 显式迭代模型请求节点和工具节点，Pydantic AI 负责 schem
 
 内部 API 用于将本插件其他业务预注册给 harness。`ai/feature_tools.py` 声明业务工具，`ai/dependencies.py` 按实际消息与组件就绪状态绑定服务。工具不模拟命令字符串、不调用 matcher；签到、转账、榜单、绑定、图库搜索和群管理命令复用 `services/`。群号、付款来源和引用消息不接受模型覆盖，管理工具按权限隐藏，服务执行时仍验证角色与引用消息来源。
 
+`ai/context.py` 的冻结 `HarnessContext` 汇总当前调用者、会话和 `InvocationContext`，提供当前群、机器人、身份标记及触发／引用消息的快捷属性。QQ 入口每条消息调用 `harness.bind(context)`，得到不拥有资源的 `BoundAgentHarness`；其 `run` 创建原生请求并委托共享 harness，绑定不修改共享状态。原始 `RunRequest` 通过 `harness_context` 暴露同一作用域，依赖工厂据此绑定服务，并将 invocation 传入 `AgentDependencies`；工具通过 `ctx.deps.context` 读取。上下文不作为模型参数，显式参数保留操作所需的目标、内容和选项。同群历史共享而每次调用的身份独立，私聊的 `group_id` 为 None；未注入 InvocationContext 时不授予业务服务。
+
 `send` 是声明式业务工具，通过注入的 `MessageService` 在执行时发送到当前会话，可以多次调用，返回已发送消息 ID。默认不引用，模型可显式提供本会话内可验证的回复目标。模型正文由 `ModelLogger` 写入日志，`answer`、`completed` 与摘要事件不会自动发言。工具结果、发送记录与正文仍保存在原生模型历史中。
 
 发送请求仅包含当前会话对应的 `user_id` 或 `group_id`，不把另一目标字段设为 null。业务参数或权限拒绝仍使用可重试的 `FeatureError`；发送接口拒绝、网络异常、不可用或回执格式错误使用独立的 `MessageDeliveryError`，不会进入模型重试循环。QQ 层记录会话及有限的返回码／错误描述后结束，不再通过发送故障通道补发失败提示。发送结果未知时不自动重放。

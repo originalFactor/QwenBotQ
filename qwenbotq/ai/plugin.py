@@ -42,11 +42,12 @@ from ..bot_utils import (
 from ..settings import config
 from ..services.contracts import ChatMessage, InvocationContext, MessageDeliveryError
 from ..services.messages import describe_message
+from .context import HarnessContext
 from .harness import AgentHarness
 from .integration import get_sysprompt, blocked_by_unsafe
 from .service import get_harness
 from .tools import AgentDependencies
-from .types import AgentRequestError, HarnessEvent, RunRequest
+from .types import AgentRequestError, HarnessEvent
 
 Help.append_help("""
 【AI 助手】
@@ -200,30 +201,32 @@ async def llm(
         settings["max_tokens"] = agent.max_tokens
     anchor, quoted = describe_event(event)
     observer = ModelLogger()
-    try:
-        await harness.run(
-            RunRequest(
-                session_id=session_id,
-                user_id=event.get_user_id(),
-                model=user.model,
-                prompt=build_user_content(
-                    event,
-                    prompt,
-                    include_images=models[user.model].support_images,
-                ),
-                instructions=agent.prompt,
-                model_settings=settings,
-                unsafe=agent.unsafe,
-                context=InvocationContext(
-                    bot_id=bot.self_id,
-                    is_superuser=event.get_user_id() in config.supermgr_ids,
-                    is_group_admin=is_group_admin_or_owner(event),
-                    reply_id=event.reply.message_id if event.reply else None,
-                    message_id=event.message_id,
-                    message_anchor=anchor,
-                    quoted_message=quoted,
-                ),
+    bound = harness.bind(
+        HarnessContext(
+            session_id=session_id,
+            user_id=event.get_user_id(),
+            invocation=InvocationContext(
+                bot_id=bot.self_id,
+                is_superuser=event.get_user_id() in config.supermgr_ids,
+                is_group_admin=is_group_admin_or_owner(event),
+                reply_id=event.reply.message_id if event.reply else None,
+                message_id=event.message_id,
+                message_anchor=anchor,
+                quoted_message=quoted,
             ),
+        )
+    )
+    try:
+        await bound.run(
+            build_user_content(
+                event,
+                prompt,
+                include_images=models[user.model].support_images,
+            ),
+            model=user.model,
+            instructions=agent.prompt,
+            model_settings=settings,
+            unsafe=agent.unsafe,
             on_event=observer,
         )
     except AgentRequestError as error:

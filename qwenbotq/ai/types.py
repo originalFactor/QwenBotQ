@@ -15,6 +15,7 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage
 
 from ..services.contracts import InvocationContext
+from .context import HarnessContext
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,11 @@ class RunRequest:
     model_settings: ModelSettings = field(default_factory=lambda: ModelSettings())
     unsafe: bool = False
     context: InvocationContext | None = None
+
+    @property
+    def harness_context(self) -> HarnessContext:
+        """Expose this request's trusted scope to dependency factories."""
+        return HarnessContext(self.session_id, self.user_id, self.context)
 
 
 @dataclass(frozen=True)

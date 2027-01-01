@@ -35,24 +35,25 @@ class HelpService:
 def build_dependencies(
     request: RunRequest, search: SearchClient | None
 ) -> AgentDependencies:
-    context = request.context
-    if context is None:
-        return AgentDependencies(request.session_id, request.user_id, search)
-    bot = get_bot(context.bot_id)
+    context = request.harness_context
+    if context.invocation is None:
+        return AgentDependencies(context.session_id, context.user_id, search)
+    bot = get_bot(context.invocation.bot_id)
     if not isinstance(bot, Bot):
         raise TypeError("AI feature tools require a OneBot v11 bot")
-    group = request.session_id.startswith("g")
+    group_id = context.group_id
+    group = group_id is not None
     can_manage = not group or context.is_superuser or context.is_group_admin
     can_moderate = group and (context.is_superuser or context.is_group_admin)
     group_service = (
         GroupService(
-            int(request.session_id[1:]),
-            request.user_id,
+            int(group_id),
+            context.user_id,
             bot,
             context.is_superuser,
             context.reply_id,
         )
-        if group and runtime.is_ready("superuser")
+        if group_id is not None and runtime.is_ready("superuser")
         else None
     )
     # Import feature-specific parsers only when their owner actually loaded.
@@ -60,15 +61,16 @@ def build_dependencies(
     if runtime.is_ready("imagesearch"):
         from ..imagesearch import cookies
 
-        galleries = GalleryService(request.session_id, cookies)
+        galleries = GalleryService(context.session_id, cookies)
     return AgentDependencies(
-        session_id=request.session_id,
-        user_id=request.user_id,
+        session_id=context.session_id,
+        user_id=context.user_id,
+        invocation=context.invocation,
         search=search,
         users=(
             UserService(
-                request.session_id,
-                request.user_id,
+                context.session_id,
+                context.user_id,
                 bot,
                 config.price.daily_sign_min_coins,
                 config.price.daily_sign_max_coins,
@@ -77,20 +79,20 @@ def build_dependencies(
             else None
         ),
         binding=(
-            BindingService(request.session_id, request.user_id, bot)
+            BindingService(context.session_id, context.user_id, bot)
             if group and runtime.is_ready("binding")
             else None
         ),
         galleries=galleries,
         group=group_service,
         assistant=(
-            AssistantService(request.session_id, request.user_id, config.ai, can_manage)
+            AssistantService(context.session_id, context.user_id, config.ai, can_manage)
             if config.ai
             else None
         ),
         admin=(
             AdminService(
-                request.session_id, context.is_superuser, runtime.is_ready("imagecache")
+                context.session_id, context.is_superuser, runtime.is_ready("imagecache")
             )
             if context.is_superuser and not group
             else None
@@ -101,11 +103,11 @@ def build_dependencies(
         recalls_available=runtime.is_ready("imagecache"),
         messages=(
             MessageService(
-                request.session_id,
+                context.session_id,
                 bot,
                 OneBotMessageSource(
                     bot,
-                    request.session_id,
+                    context.session_id,
                     context.message_anchor,
                     context.quoted_message,
                 ),

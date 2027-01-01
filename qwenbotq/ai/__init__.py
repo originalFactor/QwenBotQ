@@ -5,7 +5,8 @@
 
 """Internal agent composition API, passive outside NoneBot plugin loading."""
 
-from .harness import AgentHarness
+from .context import HarnessContext
+from .harness import AgentHarness, BoundAgentHarness
 from .feature_tools import business_toolset
 from ..services.contracts import InvocationContext, MessageDeliveryError
 from .history import Conversation, ConversationStore, MemoryConversationStore
@@ -22,6 +23,8 @@ from .types import (
 
 __all__ = [
     "AgentHarness",
+    "BoundAgentHarness",
+    "HarnessContext",
     "InvocationContext",
     "AgentDependencies",
     "AgentRequestError",

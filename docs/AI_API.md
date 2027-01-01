@@ -57,6 +57,41 @@ QQ 适配层只把模型正文写日志，故同一响应中生成的道歉、�
 
 `qwenbotq.ai` 的普通导入不会加载 NoneBot 插件、读取 `config.yml`、连接 MongoDB 或创建网络客户端。以下接口用于组合、测试与进程内部复用，没有额外 HTTP 端点。
 
+## 绑定本轮上下文
+
+`HarnessContext` 是每次调用的上下文快捷类。适配层从真实事件构造它，使用 `harness.bind(context)` 得到 `BoundAgentHarness`，随后只需传入问题、模型和生成选项：
+
+```python
+from qwenbotq.ai import HarnessContext, InvocationContext, get_harness
+
+# 在可信处理器中，从真实事件提取身份；每条消息重新绑定。
+context = HarnessContext(
+    session_id="g777",
+    user_id="123",
+    invocation=InvocationContext(bot_id="100"),
+)
+bound = get_harness().bind(context)
+result = await bound.run("帮我签到", model="configured-model-id")
+```
+
+示例中的 ID 和模型名需替换为真实处理器提供的值；QQ 入口同时注入实际权限、触发消息及引用快照。`bind` 不修改共享 harness、不创建客户端，也不复制会话历史。`bound.run` 委托原来的执行路径，保留锁、预算、超时、存储、事件语义；它不接受用于覆盖本轮身份的 `user_id`、`group_id` 或 `session_id` 参数。同群不同用户仍共享会话历史，但每次消息必须新建上下文，不能按会话缓存某位调用者的绑定。关闭和清空操作仍由原始 harness 管理。
+
+原来的 `harness.run(RunRequest(...))` 继续可用，`RunRequest.context` 仍是 `InvocationContext | None`。新增的 `request.harness_context` 将请求的身份与该调用快照汇总为 `HarnessContext`，供依赖工厂使用。机器人默认依赖的 `ctx.deps.context` 提供相同的快捷入口：
+
+| 属性 | 含义 |
+| --- | --- |
+| `session_id`、`user_id` | 当前会话与本次实际调用者，均为字符串 |
+| `group_id` | 当前群号字符串；私聊为 None |
+| `bot_id` | 本次机器人ID；没有 InvocationContext 时为 None |
+| `is_superuser`、`is_group_admin` | 适配层注入的身份标记；未注入时为 False |
+| `message_id`、`reply_id` | 触发消息与实际直接引用的ID；可为 None |
+| `message_anchor`、`quoted_message` | 本次输入和直接引用的类型化快照；可为 None |
+| `invocation` | 原始 InvocationContext；独立调用可为 None |
+
+`HarnessContext` 和绑定对象是冻结 dataclass；工具通过 Pydantic AI 原生 `RunContext` 取得它们，身份字段不会进入工具参数 schema。扩展工具应读取 `ctx.deps.context.user_id` / `.group_id`，或直接调用已经绑定当前身份的业务服务。查询本人、签到、发言、查本群排名均无需模型填写自己的QQ号或群号。工具中的 `transfer_coins.target_id`、禁言／踢人的 `user_id`、超管维护的目标 `session_id` 仍表示显式操作目标。
+
+这是可信进程内上下文，不是权限凭据；不要从模型参数、普通正文或引用中的自述构造权限标记。不带 `InvocationContext` 的绑定不会获得机器人业务服务；服务仍检查实际权限和消息来源。自定义依赖可保存 `request.harness_context`，或在构造 `AgentDependencies` 时同时传入 `invocation=request.context`，以保留机器人、权限及消息快捷属性。
+
 ## 独立运行与依赖注入
 
 以下示例使用离线模型，可以直接在仓库根目录通过 Poetry 执行：

@@ -26,6 +26,7 @@ from pydantic_ai.messages import (
     TextPart,
     TextPartDelta,
     UserPromptPart,
+    UserContent,
 )
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool
@@ -33,6 +34,7 @@ from pydantic_ai.toolsets.wrapper import WrapperToolset
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from .control import Aborted, abort_output
+from .context import HarnessContext
 from .history import (
     Conversation,
     ConversationStore,
@@ -112,6 +114,40 @@ class _Events:
             )
 
 
+@dataclass(frozen=True)
+class BoundAgentHarness(Generic[DepsT]):
+    """A per-invocation facade over a shared harness; owns no resources."""
+
+    harness: "AgentHarness[DepsT]"
+    context: HarnessContext
+
+    async def run(
+        self,
+        prompt: str | Sequence[UserContent],
+        *,
+        model: str,
+        instructions: str = RunRequest.instructions,
+        model_settings: ModelSettings | None = None,
+        unsafe: bool = False,
+        on_event: EventHandler | None = None,
+    ) -> RunResult:
+        return await self.harness.run(
+            RunRequest(
+                session_id=self.context.session_id,
+                user_id=self.context.user_id,
+                model=model,
+                prompt=prompt,
+                instructions=instructions,
+                model_settings=(
+                    model_settings.copy() if model_settings is not None else {}
+                ),
+                unsafe=unsafe,
+                context=self.context.invocation,
+            ),
+            on_event=on_event,
+        )
+
+
 class AgentHarness(Generic[DepsT]):
     """Own budgets, session serialization, storage and events; inject all I/O."""
 
@@ -148,6 +184,10 @@ class AgentHarness(Generic[DepsT]):
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._active: set[asyncio.Task[object]] = set()
         self._closed = False
+
+    def bind(self, context: HarnessContext) -> BoundAgentHarness[DepsT]:
+        """Bind trusted identity once without changing shared harness state."""
+        return BoundAgentHarness(self, context)
 
     def _session_lock(self, session_id: str) -> asyncio.Lock:
         lock = self._locks.get(session_id)
