@@ -34,6 +34,7 @@ from pydantic_ai.toolsets.wrapper import WrapperToolset
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from .control import Aborted, abort_output
+from .budget import OutputBudget
 from .context import HarnessContext
 from .history import (
     Conversation,
@@ -320,6 +321,7 @@ class AgentHarness(Generic[DepsT]):
             ],
             tool_timeout=self.tool_timeout_seconds,
             name="qwenbotq",
+            capabilities=[OutputBudget(spec.context_length)],
         )
         async with (
             self._dependency_scope(request) as dependencies,
@@ -405,6 +407,7 @@ class AgentHarness(Generic[DepsT]):
             spec.model,
             instructions=_SUMMARY_INSTRUCTIONS,
             name="qwenbotq_summary",
+            capabilities=[OutputBudget(spec.context_length)],
             model_settings={
                 "temperature": 0.5,
                 "max_tokens": min(spec.max_tokens or 2048, 2048),

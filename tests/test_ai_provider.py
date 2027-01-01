@@ -8,9 +8,11 @@
 import asyncio
 import json
 
+import pytest
 from httpx2 import AsyncClient, MockTransport, Response
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.settings import ModelSettings
 
 from qwenbotq.ai import (
     AgentDependencies,
@@ -22,7 +24,20 @@ from qwenbotq.ai import (
 from qwenbotq.ai.funcs.web_search import BochaSearchClient
 
 
-def test_openai_compatible_provider_stream_and_settings():
+@pytest.mark.parametrize(
+    "context_length,model_max,request_max,expected",
+    [
+        (None, 500, None, 500),
+        (163840, 163840, None, None),
+        (163840, 163840, 1024, 1024),
+        (163840, 500, 1024, 1024),
+        (163840, 500, 163840, None),
+        (163840, None, None, None),
+    ],
+)
+def test_openai_compatible_provider_stream_and_settings(
+    context_length, model_max, request_max, expected
+):
     async def scenario():
         payloads = []
 
@@ -78,13 +93,21 @@ def test_openai_compatible_provider_stream_and_settings():
             harness = AgentHarness(
                 models={
                     "test": ModelSpec(
-                        OpenAIChatModel("test", provider=provider), max_tokens=500
+                        OpenAIChatModel("test", provider=provider),
+                        context_length=context_length,
+                        max_tokens=model_max,
                     )
                 },
                 store=MemoryConversationStore(),
                 deps_type=AgentDependencies,
                 dependencies=lambda r: AgentDependencies(r.session_id, r.user_id),
             )
+            settings: ModelSettings = {
+                "temperature": 0.3,
+                "extra_body": {"thinking": {"type": "disabled"}},
+            }
+            if request_max is not None:
+                settings["max_tokens"] = request_max
             result = await harness.run(
                 RunRequest(
                     "u1",
@@ -92,10 +115,7 @@ def test_openai_compatible_provider_stream_and_settings():
                     "test",
                     "你好",
                     instructions="当前指令",
-                    model_settings={
-                        "temperature": 0.3,
-                        "extra_body": {"thinking": {"type": "disabled"}},
-                    },
+                    model_settings=settings,
                 )
             )
             assert result.output == "你好"
@@ -103,10 +123,13 @@ def test_openai_compatible_provider_stream_and_settings():
             assert result.context_tokens == 22
             assert payloads[0]["thinking"] == {"type": "disabled"}
             assert payloads[0]["temperature"] == 0.3
-            assert (
-                payloads[0].get("max_tokens", payloads[0].get("max_completion_tokens"))
-                == 500
+            output_limit = payloads[0].get(
+                "max_tokens", payloads[0].get("max_completion_tokens")
             )
+            if expected is not None:
+                assert output_limit == expected
+            if context_length is not None:
+                assert 0 < output_limit < context_length
             assert any(
                 str(m["content"]).startswith("当前指令")
                 for m in payloads[0]["messages"]

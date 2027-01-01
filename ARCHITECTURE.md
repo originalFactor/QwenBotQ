@@ -119,6 +119,8 @@ flowchart LR
 
 Harness 显式迭代模型请求节点和工具节点，Pydantic AI 负责 schema、参数校验、工具执行和重试反馈。应用负责同会话串行、清空屏障、跨会话并发、请求／工具预算、单工具超时、整轮 deadline 和关闭取消。注入的 toolset 同样受单次工具超时约束。
 
+`ai/budget.py` 通过原生 `prepare_model_request` capability 在每次请求前收紧输出上限，主对话、工具循环和摘要共用。已知窗口时为消息、当前指令和工具定义估计保留输入及封装空间，再取用户／模型输出上限与剩余量中的较小值，最少1且严格小于窗口；未知窗口保留原设置。不修改配置、元数据或共享模型状态，输出容量与请求次数预算分别处理。字符估计不等于服务端分词，过大的输入仍由原有压缩／拒绝路径和服务端校验处理。
+
 内部 API 用于将本插件其他业务预注册给 harness。`ai/feature_tools.py` 声明业务工具，`ai/dependencies.py` 按实际消息与组件就绪状态绑定服务。工具不模拟命令字符串、不调用 matcher；签到、转账、榜单、绑定、图库搜索和群管理命令复用 `services/`。群号、付款来源和引用消息不接受模型覆盖，管理工具按权限隐藏，服务执行时仍验证角色与引用消息来源。
 
 `ai/context.py` 的冻结 `HarnessContext` 汇总当前调用者、会话和 `InvocationContext`，提供当前群、机器人、身份标记及触发／引用消息的快捷属性。QQ 入口每条消息调用 `harness.bind(context)`，得到不拥有资源的 `BoundAgentHarness`；其 `run` 创建原生请求并委托共享 harness，绑定不修改共享状态。原始 `RunRequest` 通过 `harness_context` 暴露同一作用域，依赖工厂据此绑定服务，并将 invocation 传入 `AgentDependencies`；工具通过 `ctx.deps.context` 读取。上下文不作为模型参数，显式参数保留操作所需的目标、内容和选项。同群历史共享而每次调用的身份独立，私聊的 `group_id` 为 None；未注入 InvocationContext 时不授予业务服务。
