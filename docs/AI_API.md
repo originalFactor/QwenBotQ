@@ -4,11 +4,12 @@
 
 ## 已预注册的功能
 
-机器人启动时同时注册 `default_toolset`（联网搜索）、`business_toolset`（插件业务）与终止输出工具 `abort`。每轮通过 `prepare` 和依赖工厂选择实际可用的工具。
+机器人启动时组合 `default_toolset`（联网搜索）、`business_toolset`（插件业务）、运行技能读取工具 `read_skill` 与终止输出工具 `abort`。每轮通过 `prompt_injection`、`use_send_tool`、`prepare` 和依赖工厂选择实际可用的工具。
 
 | 功能 | 工具 | 可用范围 |
 | --- | --- | --- |
-| 会话发言 | `send` | 当前会话；纯文本即时发送，可多次调用，可选显式引用 |
+| 操作技能 | `read_skill` | 启用提示词注入时读取技能概念与流程；不授予业务权限 |
+| 会话发言 | `send` | `use_send_tool=True` 且启用提示词注入时可用；当前会话纯文本即时发送，可多次调用，可选显式引用 |
 | 消息查看 | `get_message`、`get_recent_messages` | 当前会话；逐层验证引用来源，最近记录固定在触发锚点 |
 | 帮助 | `get_bot_help` | 当前已就绪功能；管理帮助仅超管私聊 |
 | 用户与积分 | `get_user_info`、`daily_sign_in`、`transfer_coins`、`get_coin_ranking` | 用户系统就绪；签到与扣款来源绑定实际发送者 |
@@ -19,15 +20,45 @@
 | AI 设置 | `get_session_info`、`list_ai_models`、`change_ai_model`、`use_session_agent` | 改模型仅影响发送者；群聊切智能体限本群管理或超管，unsafe 限私聊 |
 | 超管功能 | `renew_ai_vip`、`list_recall_listeners`、`set_recall_listener` | 超管私聊；监听工具还要求撤回图片组件就绪 |
 | 联网搜索 | `web_search` | 已配置博查服务 |
-| 静默终止 | `abort` | 每轮始终注册，不消耗普通业务工具次数 |
+| 静默终止 | `abort` | 启用提示词注入时注册，不消耗普通业务工具次数 |
 
 例如“帮我签个到”“把我的20积分给 @小明”“找找这个关键词的图库”“把刚才那个人禁言十分钟”都由模型选择工具与类型化参数执行，不需要转写为命令字符串。AI 的唤醒条件与 VIP 要求仍沿用原有规则。下载上传、导出撤回图片、删除缓存和独立自动更新等操作继续使用各自命令，当前不在业务工具列表中。
 
+## 运行技能（SKILL）
+
+这里的 SKILL 提供给 `qwenbotq/ai` 的机器人模型，指导本插件中的概念、操作方式与流程。面向代码开发者的维护约定放在 `AGENTS.md`。
+
+内置技能位于 `qwenbotq/ai/skills/<name>/SKILL.md`：
+
+| 名称 | 内容 |
+| --- | --- |
+| `qq-context` | 用户／会话／消息ID、引用、聊天历史和交互方式 |
+| `user-economy` | 积分、签到、转账、排行榜与今日老公 |
+| `search` | 网页与图库搜索的区别、站点选择、会话翻页和下载边界 |
+| `group-management` | 目标身份、时间单位、禁言／解禁、踢人、引用撤回和申请处理 |
+| `assistant-settings` | 模型／智能体／上下文／VIP的区别、设置作用域与后续请求生效规则 |
+| `bot-administration` | 会话VIP续期、撤回图片监听、导出与更新的固定命令入口 |
+
+AI 组合根在启动时调用 `load_builtin_skills()`，读取包内文件并注入 `AgentHarness(skills=...)`。启用提示词注入时，系统提示词只提供名称、用途目录和一句按需阅读说明；模型可调用 `read_skill(name)` 获取匹配技能的 Markdown 正文。完整技能不会全部塞入系统提示词，也不向模型提供开发机路径。读取工具按已加载名称精确查表，不读取任意文件；未知名称通过原生 ModelRetry 反馈。该工具在两种发言模式下均可用，但 `prompt_injection=none` 时关闭；读取消耗普通工具预算并受相同超时限制。技能内容不是权限凭据，不能使隐藏的工具出现。
+
+普通导入不读取技能文件；独立 harness 默认 `skills=()`，没有技能目录或读取工具。受信任的内部调用者可显式注入内置或自定义技能：
+
+```python
+from qwenbotq.ai import Skill, load_builtin_skills
+
+# AgentHarness(..., skills=load_builtin_skills())
+# 或传入调用者维护的运行说明：
+skills = [Skill(name="project-help", description="查询本项目的服务概念时使用。", content="# 服务说明\n...")]
+# AgentHarness(..., skills=skills)
+```
+
+新增内置技能时添加 `<name>/SKILL.md`，YAML front matter 必须有与目录一致的 `name` 和非空 `description`，正文写概念解释、触发场景、所用工具、操作顺序和错误处理。名称使用小写字母起始、后续小写字母／数字／连字符，最长64字符。空正文、无效元数据和重复名称明确报错；技能在下次 AI 启动后重新加载。技能正文在通过工具读取后作为实际工具结果进入模型交互历史；目录属于本轮系统指令，不随历史保存。
+
 ## 业务服务与依赖注入
 
-`services/contracts.py` 定义业务 protocol、类型化结果与 `FeatureError`。`services/users.py`、`binding.py`、`galleries.py`、`group.py` 等承载共享操作。固定命令和工具复用签到、转账、榜单、绑定、图库搜索与群管理服务；工具不调用 matcher、不读取命令解析器状态、不执行任意 OneBot API。
+`services/contracts.py` 定义业务 protocol、类型化结果、可修正的 `FeatureError` 与不可自动重发的 `MessageDeliveryError`。`services/users.py`、`binding.py`、`galleries.py`、`group.py` 等承载共享操作。固定命令和工具复用签到、转账、榜单、绑定、图库搜索与群管理服务；工具不调用 matcher、不读取命令解析器状态、不执行任意 OneBot API。
 
-`ai/dependencies.py` 将实际消息中的 `session_id`、`user_id`、机器人及权限绑定到服务实例。`InvocationContext` 由 QQ 适配层构造，不在模型工具参数中；群号、付款来源和可撤回的引用消息均不能由模型任意指定。真实 @ 与引用消息发送者QQ号会加入本轮输入，供模型识别目标。
+`ai/dependencies.py` 通过 `request.harness_context` 取得实际消息中的身份与作用域，将用户、当前群、机器人及权限绑定到服务实例，并通过 `AgentDependencies.context` 提供给工具。`InvocationContext` 由 QQ 适配层构造，不在模型工具参数中；群号、付款来源和可撤回的引用消息均不能由模型任意指定。真实 @ 与引用消息发送者QQ号会加入本轮输入，供模型识别目标。
 
 组件未就绪时不注入其服务，工具随之隐藏。普通成员看不到群管理工具；超管接口仅在超管私聊注入。群管理服务执行时再次查询当前群的调用者和机器人角色；申请处理从 OneBot 重新读取实际引用消息并验证本群与机器人发送者，不采信模型生成的申请 flag。业务拒绝通过 `FeatureError` 转为原生重试反馈，模型可以解释余额不足或权限问题。
 
@@ -35,9 +66,29 @@
 
 ## 发言与消息上下文
 
-`send(text, reply_to=None)` 是模型向 QQ 用户回复的入口。工具执行时立即发送，无须等待整轮完成，可以在后续工具之前先发送进展，也可以分多次发送结果。默认不引用消息；指定 `reply_to` 时先验证目标在当前会话内，不自动串起回复链。发送内容作为纯文本处理，不解析模型生成的 CQ 码。工具返回 `SentMessage(message_id, reply_id)`，供模型后续引用。模型正文由适配层按响应写入日志，`answer`、`completed`、摘要和 abort 事件均不会自动发送；如果模型没有调用 `send`，不会用正文补发回答。发送和消息查询与其他普通工具共用调用次数及超时预算。
+`AgentLike`、数据库 `Agent`、`RunRequest` 和 `BoundAgentHarness.run()` 支持 `prompt_injection`，默认 `before`，兼容旧配置和记录：
+
+| 值 | 本轮系统提示词 | 交互工具 |
+| --- | --- | --- |
+| `before` | 精简交互指引及技能目录 → 用户自定义提示词 | 按 use_send_tool 决定 send；提供 abort 和已配置的 read_skill |
+| `after` | 用户自定义提示词 → 精简交互指引及技能目录 | 同 before |
+| `none` | 仅用户自定义提示词 | 关闭 send、abort、read_skill，自动流式发送正文 |
+
+注入内容包含发言协议和技能目录。send 模式明确说明正文和最终回答只记日志，所有面向用户的内容（包括问候、澄清、进展、最终结果）必须真实调用 send；展示调用代码或声称已发送不算发送。角色和文风只影响 send 的文本，结束前须确认需要告知用户的内容已发送，并附有一个简短问候示例。send 工具说明同步提供这项协议，关键发言规则不依赖模型先读取技能。身份绑定、引用规则、权限及业务操作流程继续由工具 schema、服务和按需读取的技能承载。关闭注入仍保留可信上下文、授权校验、普通业务、搜索和消息查询工具。切换只影响当前请求，不修改共享 toolset 或清除既有模型历史；系统指令本身不随历史持久化。
+
+启用 send 模式且本轮 send 实际可用时，原生 output_validator 会检查本轮是否至少成功调用过一次 send。未发送而输出最终正文时，第一次抛出 ModelRetry，提醒模型“实际调用 send 发送回应，或者调用 abort 静默结束”；模型在同一图上继续，既有业务工具结果保留，不能重跑已经完成的操作。提醒后再次无发送地结束，抛出从 `qwenbotq.ai` 导出的 `MissingResponseError`，其文字为 `模型未能正常回应，请联系开发者`；QQ 入口只发送这条错误并结束。内部 Python 调用者可自行捕获该异常。
+
+Aborted 不触发提醒；use_send_tool=False、prompt_injection=none 或 send 未注入时不执行检查。成功发送标记与一次提醒标记仅存在于当前调用，旧会话中的 send 不计入本轮。发送工具的成功结果才计数，参数校验失败不会被当作已发送；真实发送异常仍立即中断且不重发。提醒共用现有模型请求预算和整轮 deadline，预算或超时提前耗尽仍按相应失败处理。再次遗漏时本轮不提交模型历史，不发 answer/completed；已经完成的工具副作用不回滚。
+
+`RunRequest.use_send_tool` 默认 True。有效发言方式由 `request.send_tool_enabled` 返回，即 `use_send_tool and prompt_injection != "none"`；QQ 入口使用同一条件选择流式发送，避免关闭工具后正文未被发布。内置智能体在 `ai.default_prompts.default/unsafe.prompt_injection` 配置，自定义智能体用 `--prompt_injection before/after/none`；Python 调用可用 `await bound.run(text, model=model_id, prompt_injection="after")`。none 不改写保存的 use_send_tool，恢复注入后继续使用其原设置。内部 API 调用者仍负责自己的发言事件处理器。
+
+有效发言方式为 True 时，`send(text, reply_to=None)` 是模型向 QQ 用户回复的入口。工具执行时立即发送，无须等待整轮完成，可以在后续工具之前先发送进展，也可以分多次发送结果。默认不引用消息；指定 `reply_to` 时先验证目标在当前会话内，不自动串起回复链。发送内容作为纯文本处理，不解析模型生成的 CQ 码。工具返回 `SentMessage(message_id, reply_id)`，供模型后续引用。模型正文由适配层按响应写入日志，不会用正文补发回答。发送和消息查询与其他普通工具共用调用次数及超时预算。
 
 发送请求只传与当前会话对应的 `user_id` 或 `group_id`，另一目标字段直接省略。消息内容／引用范围等 `FeatureError` 仍可反馈模型修正；OneBot `ActionFailed`、`NetworkError`、`ApiNotAvailable` 或无效发送回执会转为 `MessageDeliveryError`，保留异常原因并立即中断，不转换成 ModelRetry，不继续同响应的发送工具或再请求模型改写重发。该异常也从 `qwenbotq.ai` 导出。QQ 处理器记录 `AI 消息发送失败 [会话ID]`，包含 retcode、message、wording、msg 中已提供的诊断字段或网络原因，不打印完整回包；随后直接结束，不另发失败提示。超管告警转发是独立且有去重的机制，仍可能产生发送调用。网络异常或缺少有效消息ID时结果未知，不能据此认为原消息未送达。
+
+有效发言方式为 False 时，harness 通过原生 toolset 过滤隐藏 `send`，普通工具继续按依赖和权限提供。QQ 的 `ModelLogger` 同时调用 `ai/delivery.py` 的 `ParagraphSender`：`text_delta` 遇到空行即发送完整段落（支持 LF、CRLF 及含空格的空行），普通 `tool_call` 前补发响应尾段，最终 `answer` 在历史保存后补发最后一段。发送为纯文本，不自动引用，不解析 CQ 码；分段发送属于适配层事件回调，不计入普通工具调用次数，仍受整轮 deadline 约束。`completed`、摘要事件与最终结果不会重复发送正文。流异常、超时或取消时不补发未完成尾段。内置智能体通过 `ai.default_prompts.default/unsafe.use_send_tool` 配置，自定义智能体通过添加／修改命令的 `--use_send_tool True/False` 配置。
+
+流式正文的 OneBot 发送异常同样转换为 `MessageDeliveryError`，停止后续分段并只记日志。若最终 `answer` 的尾段发送失败，主回答已经保存；中途失败则不提交本轮模型历史。两种情况都不会撤销此前发送的消息或其他工具操作。
 
 输入用类型化消息记录表达当前消息及一层引用，保留 `message_id`、`sender_id`、`reply_id`、文本、真实 @ 和图片地址。支持视觉的模型同时收到当前及直接引用消息的原生图片内容。输入不会继续追踪引用链。`get_message(message_id, depth=1)` 按 ID 查看本会话消息，`depth` 表示额外展开的引用边数，范围0到5；每层都验证范围，无法读取的引用以 `reply_unavailable` 标记，`reply_id` 仍保留。
 
@@ -49,13 +100,9 @@
 
 ## 静默 abort
 
-`abort` 是声明式 `ToolOutput`：调用后直接得到 `Aborted` 结果，`end_strategy=early` 会跳过同一响应中的其他业务工具，也不再发起模型请求。harness 返回 `RunResult(aborted=True, output="")`，保留原历史，不保存本次误唤醒输入、输出或工具记录。系统附加工具使用说明，要求先判断是否需要回应，再执行有副作用的操作。
+启用提示词注入时，`abort` 是声明式 `ToolOutput`：调用后直接得到 `Aborted` 结果，`end_strategy=early` 会跳过同一响应中的其他业务工具，也不再发起模型请求。harness 返回 `RunResult(aborted=True, output="")`，保留原历史，不保存本次误唤醒输入、输出或工具记录。判断时机和静默语义由工具说明提供；`prompt_injection=none` 时不注册该输出工具。
 
-QQ 适配层只把模型正文写日志，故同一响应中生成的道歉、确认或空段落不会泄漏给用户；`aborted` 不发送文字、摘要提示或完成提示。引擎提供内部 `text_delta` 事件供观察，观察者不应将它们发布给用户。已在前一模型步骤通过 `send` 发出的消息和其他业务副作用不能因随后 abort 而回滚；OneBot 服务端的既有消息不受本轮模型历史影响。
-
-`ai/budget.py` 的 `OutputBudget` 使用原生 `prepare_model_request` capability，在每次生成、工具结果后的继续生成以及摘要请求前计算输出上限。已知窗口时估计当前消息、指令和普通／输出工具定义的占用，再保留32个 token 的消息封装余量；最终输出上限至少1、严格小于整个窗口，且不超过显式或模型默认上限。没有指定输出上限时使用估计剩余量，没有已知窗口时维持原请求。只调整本次请求副本，不修改配置、模型元数据、调用者的 settings 或历史。元数据中 `context_length=max_tokens=163840` 可保留为能力描述，不应直接作为请求的完成预算。
-
-该预算沿用字符估计，不能代替服务端精确分词，图片、推理内容、消息封装和已经过大的输入仍可能被上游拒绝；输入检查与历史压缩继续走原有流程。它解决输出预算直接占满整个序列窗口的问题，不保证任意大小的输入都可通过。
+`send_tool_enabled=True` 时，QQ 适配层只把模型正文写日志，同一响应中生成的道歉或确认不会发给用户。False 时完整段落随生成即时发出，`aborted` 丢弃尚未发送的尾段；已经发送的段落无法撤销，所以 abort 的工具说明要求在输出正文或执行操作前判断是否需要回应。`aborted` 自身不发送文字、摘要提示或完成提示。已通过 `send` 发出的消息和其他业务副作用同样不能因随后 abort 而回滚；OneBot 服务端的既有消息不受本轮模型历史影响。
 
 ## Python 接口
 
@@ -78,7 +125,7 @@ bound = get_harness().bind(context)
 result = await bound.run("帮我签到", model="configured-model-id")
 ```
 
-示例中的 ID 和模型名需替换为真实处理器提供的值；QQ 入口同时注入实际权限、触发消息及引用快照。`bind` 不修改共享 harness、不创建客户端，也不复制会话历史。`bound.run` 委托原来的执行路径，保留锁、预算、超时、存储、事件语义；它不接受用于覆盖本轮身份的 `user_id`、`group_id` 或 `session_id` 参数。同群不同用户仍共享会话历史，但每次消息必须新建上下文，不能按会话缓存某位调用者的绑定。关闭和清空操作仍由原始 harness 管理。
+示例中的 ID 和模型名需替换为真实处理器提供的值；QQ 入口同时注入实际权限、触发消息及引用快照。`bind` 不修改共享 harness、不创建客户端，也不复制会话历史。`bound.run` 委托原来的执行路径，保留锁、预算、超时、存储、事件和 `use_send_tool` 语义；它不接受用于覆盖本轮身份的 `user_id`、`group_id` 或 `session_id` 参数。同群不同用户仍共享会话历史，但每次消息必须新建上下文，不能按会话缓存某位调用者的绑定。关闭和清空操作仍由原始 harness 管理。
 
 原来的 `harness.run(RunRequest(...))` 继续可用，`RunRequest.context` 仍是 `InvocationContext | None`。新增的 `request.harness_context` 将请求的身份与该调用快照汇总为 `HarnessContext`，供依赖工厂使用。机器人默认依赖的 `ctx.deps.context` 提供相同的快捷入口：
 
@@ -109,12 +156,12 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import UsageLimits
 
-from qwenbotq.ai import AgentHarness, MemoryConversationStore, ModelSpec, RunRequest
+from qwenbotq.ai import AgentHarness, HarnessContext, MemoryConversationStore, ModelSpec
 
 
 @dataclass(frozen=True)
 class Dependencies:
-    session_id: str
+    context: HarnessContext
     project_name: str
 
 
@@ -124,7 +171,11 @@ tools = FunctionToolset[Dependencies](id="project")
 @tools.tool
 async def project_info(ctx: RunContext[Dependencies]) -> dict[str, str]:
     """查询当前项目及会话。"""
-    return {"project": ctx.deps.project_name, "session": ctx.deps.session_id}
+    return {
+        "project": ctx.deps.project_name,
+        "session": ctx.deps.context.session_id,
+        "user": ctx.deps.context.user_id,
+    }
 
 
 async def main() -> None:
@@ -132,17 +183,17 @@ async def main() -> None:
         models={"demo": ModelSpec(TestModel(custom_output_text="查询完成"))},
         store=MemoryConversationStore(),
         deps_type=Dependencies,
-        dependencies=lambda request: Dependencies(request.session_id, "QwenBotQ"),
+        dependencies=lambda request: Dependencies(request.harness_context, "QwenBotQ"),
         toolsets=[tools],
         usage_limits=UsageLimits(request_limit=8, tool_calls_limit=4),
         timeout_seconds=60,
         tool_timeout_seconds=10,
     )
     try:
-        result = await harness.run(RunRequest(
-            session_id="u123", user_id="123", model="demo",
-            prompt="查询项目信息", instructions="简洁回答。",
-        ))
+        bound = harness.bind(HarnessContext(session_id="u123", user_id="123"))
+        result = await bound.run(
+            "查询项目信息", model="demo", instructions="简洁回答。",
+        )
         print(result.output)
         print(result.usage.requests, result.usage.tool_calls)
     finally:
@@ -154,7 +205,11 @@ asyncio.run(main())
 
 真实模型可替换为 Pydantic AI 的 `Model` 实例。应用组合层使用 `OpenAIChatModel` 和 `OpenAIProvider`，将配置中的模型 ID、API 地址与密钥映射成 `ModelSpec`。HTTP 客户端由调用者创建、注入并关闭，`harness.aclose()` 只取消和等待自己的活动任务。业务服务也通过依赖工厂注入，例如数据库查询服务或搜索服务；工具函数只使用 `ctx.deps`。
 
-`ModelSpec` 可设置 `context_length`、`max_tokens` 和 `support_images`。`RunRequest.model_settings` 接受原生 `ModelSettings`；请求指定的输出上限优先于模型默认值。图片输入使用 `prompt=["描述图片", ImageUrl("https://example.com/a.jpg")]`，并启用模型的 `support_images`。
+`ModelSpec` 可设置 `context_length`、`max_tokens` 和 `support_images`。`RunRequest.model_settings` 接受原生 `ModelSettings`；请求指定的输出上限优先于模型默认值，但两者都受本次可用窗口约束。图片输入使用 `prompt=["描述图片", ImageUrl("https://example.com/a.jpg")]`，并启用模型的 `support_images`。
+
+`ai/budget.py` 的 `OutputBudget` 使用原生 `prepare_model_request` capability，在每次生成、工具结果后的继续生成以及摘要请求前计算输出上限。已知窗口时估计当前消息、指令和普通／输出工具定义的占用，再保留32个 token 的消息封装余量；最终输出上限至少1、严格小于整个窗口，且不超过显式或模型默认上限。没有指定输出上限时使用估计剩余量，没有已知窗口时维持原请求。只调整本次请求副本，不修改配置、模型元数据、调用者的 settings 或历史。元数据中 `context_length=max_tokens=163840` 可保留为能力描述，不应直接作为请求的完成预算。
+
+该预算沿用字符估计，不能代替服务端精确分词，图片、推理内容、消息封装和已经过大的输入仍可能被上游拒绝；输入检查与历史压缩继续走原有流程。它解决输出预算直接占满整个序列窗口的问题，不保证任意大小的输入都可通过。
 
 ## 复用运行中的插件实例
 
@@ -185,7 +240,7 @@ from qwenbotq.ai import AgentDependencies, default_toolset
 @default_toolset.tool
 async def current_session(ctx: RunContext[AgentDependencies]) -> str:
     """返回当前对话的会话标识。"""
-    return ctx.deps.session_id
+    return ctx.deps.context.session_id
 ```
 
 参数类型、`Annotated` / `Field` 约束、docstring 和返回模型共同声明工具接口，Pydantic AI 生成 schema、校验参数、执行调用并反馈可重试的校验错误。不要维护第二份 JSON schema、拼接流式工具参数或编写工具名分发表。
@@ -201,11 +256,11 @@ async def current_session(ctx: RunContext[AgentDependencies]) -> str:
 | `kind` | 语义 |
 | --- | --- |
 | `model_request` | 即将消费一个模型请求节点 |
-| `model_response` | 当前模型响应已完整消费，仍可能包含 abort，不应据此向用户发消息 |
-| `text_delta` | 当前节点的文本增量，可能是调用工具前的中间回答 |
+| `model_response` | 当前模型响应已完整消费，仍可能包含 abort；日志在此刷新，流式尾段等到普通工具或已接受的回答再发送 |
+| `text_delta` | 当前节点的文本增量，可能是调用工具前的中间回答；QQ 在 `send_tool_enabled=False` 时按完整段落发送 |
 | `tool_call` | 工具调用事件，提供名称和调用 ID |
 | `tool_result` | 工具结果事件，也可能是参数校验反馈；提供名称和调用 ID |
-| `answer` | 最终正文已接受并保存，仅供内部观察；发生在可选摘要之前，不自动向 QQ 发布 |
+| `answer` | 最终正文已接受并保存，发生在可选摘要之前；QQ 流式模式只补发缓冲尾段，不重发完整正文 |
 | `context_compacted` | 已压缩历史；可能在生成前或生成后触发 |
 | `compaction_failed` | 可选的生成后摘要失败，完整回答已保存 |
 | `completed` | 本轮生成及保存完成 |
@@ -219,7 +274,7 @@ async def observe(event):
 # result = await harness.run(request, on_event=observe)
 ```
 
-`RunResult.output` 是最终模型正文，QQ 适配层不会转发它；`messages` 是本轮结束时保存的原生历史（摘要成功时为摘要历史）；`usage` 聚合本轮模型请求、工具调用和摘要的消耗；`context_tokens` 是保存历史的占用统计，摘要后为估计值；`summarized` 表示本轮是否发生了摘要。`aborted=True` 时 `output` 为空、`messages` 与占用量保留原值，不保存本轮模型历史；此前已完成的显式发送保留在 OneBot 服务端。
+`RunResult.output` 是最终模型正文，QQ 适配层不会在事件发送后再次转发它；`messages` 是本轮结束时保存的原生历史（摘要成功时为摘要历史）；`usage` 聚合本轮模型请求、工具调用和摘要的消耗；`context_tokens` 是保存历史的占用统计，摘要后为估计值；`summarized` 表示本轮是否发生了摘要。`aborted=True` 时 `output` 为空、`messages` 与占用量保留原值，不保存本轮模型历史；此前已发送的工具消息与流式段落保留在 OneBot 服务端。
 
 事件回调抛出的异常会向调用者传播。保存之前的失败不提交本轮历史；`answer`、`completed` 和生成后维护事件发生在主回答保存之后，这些回调失败或维护期间被取消时，回答仍可能已经持久化。消息发送与存储、工具操作没有跨系统事务。
 
@@ -231,9 +286,9 @@ async def observe(event):
 - 模型、工具、存储和回调都处于整轮 deadline 中，包括等待会话锁的时间。原生 `UsageLimits` 计入主对话和摘要；`tool_calls_limit` 约束成功执行次数，参数校验失败仍消耗模型请求预算。harness 对注入的 toolset 也执行单次工具超时上限。
 - 生成成功后先保存完整回答，再尝试可选摘要。摘要失败保留完整历史。生成前若估计超窗，先尝试压缩旧历史；仍超窗则拒绝，不写入。没有 `context_length` 时，按 8192 的回退窗口触发生成后摘要。估计使用字符启发式，上游的实际 token 限制仍可能拒绝请求。
 - 新请求的系统指令来自 `RunRequest.instructions`，旧指令不持久化。`history.py` 将缺少格式标记的 OpenAI 历史转为原生消息，保留图片和工具调用对应关系；遇到未知内容明确报错，不丢弃。首次成功保存才设置 `message_format=pydantic-ai`。回退旧版本前应备份或清空会话。
-- `AgentRequestError` 表示请求／会话策略不满足，`UsageLimitExceeded` 表示预算耗尽，`TimeoutError` 表示 harness deadline 到期；其他模型或工具异常按原生类型传播。主生成取消或失败时，不提交部分历史；已发消息及已执行工具的副作用不会回滚。不要无条件重试有副作用的工具。
+- `AgentRequestError` 表示请求／会话策略不满足，`UsageLimitExceeded` 表示预算耗尽，`TimeoutError` 表示 harness deadline 到期，`MessageDeliveryError` 表示发送失败或结果未知且不可自动重发；其他模型或工具异常按原生类型传播。主生成取消或失败时，不提交部分历史；已发消息及已执行工具的副作用不会回滚。不要无条件重试有副作用的工具。
 - `aclose()` 拒绝新请求，取消并等待活动的 `run` / `clear`；不关闭外部注入的客户端。
 
 ## 验证
 
-`tests/test_ai_harness.py` 使用 Pydantic AI 的 `TestModel` / `FunctionModel` 验证真实图节点、工具校验、依赖注入、执行预算、会话并发、取消、摘要和历史编解码。`test_ai_features.py` 验证业务调用、权限过滤及 abort；`test_ai_messages.py` 验证即时发送，`test_onebot_history.py` 验证服务端游标、会话范围、引用深度、缓存上限及退出释放，`test_data_cleanup.py` 验证旧归档清理、过期与旧记录宽限期。运行时子进程的 `service_probe.py` 与 `message_probe.py` 验证实际服务及 NoneBot 消息适配。`test_ai_provider.py` 用内存 HTTP transport 验证兼容 API 的流式协议和博查响应。运行 `poetry run pytest -q` 即可，不使用真实模型、MongoDB 或 QQ。
+`tests/test_ai_harness.py` 使用 Pydantic AI 的 `TestModel` / `FunctionModel` 验证真实图节点、工具校验、依赖注入、执行预算、会话并发、取消、摘要和历史编解码。`test_ai_features.py` 验证业务调用、权限过滤及 abort；`test_ai_skills.py` 验证技能包加载、目录与正文的按需提供、原生读取工具、错误反馈及预算，`test_ai_messages.py` 验证即时发送，`test_ai_delivery.py` 验证发言模式切换、指引顺序、工具过滤、流式分段及 abort／失败尾段处理，`test_onebot_history.py` 验证服务端游标、会话范围、引用深度、缓存上限及退出释放，`test_data_cleanup.py` 验证旧归档清理、过期与旧记录宽限期。运行时子进程的 `service_probe.py` 与 `message_probe.py` 验证实际服务及 NoneBot 消息适配。`test_ai_provider.py` 用内存 HTTP transport 验证兼容 API 的流式协议和博查响应。运行 `poetry run pytest -q` 即可，不使用真实模型、MongoDB 或 QQ。

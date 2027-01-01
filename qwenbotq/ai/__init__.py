@@ -11,12 +11,15 @@ from .feature_tools import business_toolset
 from ..services.contracts import InvocationContext, MessageDeliveryError
 from .history import Conversation, ConversationStore, MemoryConversationStore
 from .service import get_harness
+from .skills import Skill, load_builtin_skills
 from .tools import AgentDependencies, SearchClient, WebSearchResult, default_toolset
 from .types import (
     AgentRequestError,
     EventHandler,
     HarnessEvent,
     ModelSpec,
+    MissingResponseError,
+    PromptInjection,
     RunRequest,
     RunResult,
 )
@@ -35,13 +38,17 @@ __all__ = [
     "EventHandler",
     "HarnessEvent",
     "ModelSpec",
+    "MissingResponseError",
+    "PromptInjection",
     "RunRequest",
     "RunResult",
     "SearchClient",
+    "Skill",
     "WebSearchResult",
     "default_toolset",
     "business_toolset",
     "get_harness",
+    "load_builtin_skills",
 ]
 
 if "__plugin__" in globals():

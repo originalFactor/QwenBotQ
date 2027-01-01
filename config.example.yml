@@ -33,6 +33,8 @@ ai:
       frequency_penalty: 0.0
       presence_penalty: 0.0
       max_tokens: null # （null为继承模型配置）
+      use_send_tool: true # 通过 send 工具发言；false 时隐藏 send，正文按空行分隔的完整段落流式发送
+      prompt_injection: before # before=置于本智能体提示词前，after=置于后，none=不注入；none 自动关闭 send/abort/read_skill，改为正文流式回复
 
     # unsafe 提示词（可选，不填则关闭；unsafe 智能体仅限私聊会话使用）
     unsafe:
@@ -41,6 +43,8 @@ ai:
       frequency_penalty: 0.0
       presence_penalty: 0.0
       max_tokens: null # （null为继承模型配置）
+      use_send_tool: true # 可为每个智能体分别选择发言模式，缺省为 true
+      prompt_injection: before # 可独立选择 before / after / none；缺省 before
 
   # 工具配置
   tools:
@@ -57,7 +61,8 @@ ai:
 
   # 上下文总结阈值（大于0且不超过1，相对模型 context_length；未配置长度时按8192判断）
   # 当前回答先保存，再尝试摘要；摘要失败会保留完整回答
-  # 回复通过 send 工具即时发出；模型正文与摘要通知不自动转发到 QQ
+  # 默认通过 send 工具即时回复；use_send_tool=false 或 prompt_injection=none 时改为正文分段流式发送
+  # 摘要与完成通知不转发到 QQ
   # 模型上下文按会话存 MongoDB；聊天消息按需从 OneBot 服务端读取，本项目不另存归档
   summarize_threshold: 0.8
 

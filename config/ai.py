@@ -5,6 +5,8 @@
 
 "大模型配置模型"
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -16,6 +18,8 @@ class AgentLike(BaseModel):
     max_tokens: int | None = None
     thinking: bool = False
     unsafe: bool = False
+    use_send_tool: bool = True
+    prompt_injection: Literal["before", "after", "none"] = "before"
 
 
 class LLMApiConfig(BaseModel):

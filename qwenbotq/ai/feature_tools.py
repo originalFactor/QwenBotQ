@@ -86,7 +86,10 @@ async def send(
     text: Annotated[str, Field(min_length=1, max_length=10000)],
     reply_to: int | None = None,
 ) -> SentMessage:
-    """立即向当前会话发送一条文本。对用户的回复必须通过此工具发送，可多次调用。
+    """向用户发言的唯一通道，立即向当前会话发送文本，可多次调用。
+
+    问候、澄清问题、进展和最终结果都必须通过此工具实际发送；assistant 正文和
+    最终回答只记日志，用户看不到。结束本轮前须发送需要用户看到的内容。
 
     Args:
         text: 用户应看到的文本；仅作为纯文本发送，不解析 CQ 码。

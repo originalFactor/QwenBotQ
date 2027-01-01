@@ -279,7 +279,10 @@ async def main():
                 delete=AsyncMock(),
             )
             harness = get_harness()
-            harness.models["test"] = ModelSpec(TestModel(custom_output_text="离线回答"))
+            assert "qq-context" in harness.skills.instructions
+            harness.models["test"] = ModelSpec(
+                TestModel(custom_output_text="离线回答", call_tools=[])
+            )
             with patch.object(SessionContext, "get", AsyncMock(return_value=record)):
                 await harness.store.load("u1")
                 assert record.message_format == "openai"

@@ -11,12 +11,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 from nonebot.exception import ApiNotAvailable
+from pydantic_ai.messages import ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from qwenbotq.ai import (
     AgentDependencies,
     AgentHarness,
     MemoryConversationStore,
+    MissingResponseError,
     ModelSpec,
     RunRequest,
     business_toolset,
@@ -208,10 +210,11 @@ def test_cache_is_bounded_per_turn_and_sends_are_immediately_reusable_as_reply_t
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("ending", ["complete", "abort", "error", "timeout"])
+@pytest.mark.parametrize("ending", ["complete", "abort", "missing", "error", "timeout"])
 def test_dependency_scope_always_releases_message_cache(ending):
     async def scenario():
         bot, source, service = setup()
+        bot.send_msg.return_value = {"message_id": 900}
 
         async def stream(messages, info):
             if ending == "abort":
@@ -220,8 +223,13 @@ def test_dependency_scope_always_releases_message_cache(ending):
                 raise ConnectionError("offline")
             elif ending == "timeout":
                 await asyncio.Event().wait()
-            else:
+            elif ending == "missing" or any(
+                isinstance(part, ToolReturnPart) and part.tool_name == "send"
+                for part in messages[-1].parts
+            ):
                 yield "正文"
+            else:
+                yield {0: DeltaToolCall("send", '{"text":"回复"}')}
 
         harness = AgentHarness(
             models={"test": ModelSpec(FunctionModel(stream_function=stream))},
@@ -234,8 +242,13 @@ def test_dependency_scope_always_releases_message_cache(ending):
             toolsets=[business_toolset],
             timeout_seconds=0.05 if ending == "timeout" else 5,
         )
-        if ending in ("error", "timeout"):
-            with pytest.raises(ConnectionError if ending == "error" else TimeoutError):
+        errors = {
+            "error": ConnectionError,
+            "timeout": TimeoutError,
+            "missing": MissingResponseError,
+        }
+        if ending in errors:
+            with pytest.raises(errors[ending]):
                 await harness.run(RunRequest("g3", "7", "test", "请求"))
         else:
             await harness.run(RunRequest("g3", "7", "test", "请求"))

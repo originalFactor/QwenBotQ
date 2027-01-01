@@ -5,8 +5,9 @@
 
 """QQ commands, authorization and message adaptation for the agent API."""
 
+from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timezone
-from typing import Annotated, Any, NoReturn
+from typing import Annotated, Any, NoReturn, cast
 
 from arclet.alconna import Alconna, Args, Option, Arparma
 from httpx2 import HTTPError
@@ -16,6 +17,8 @@ from nonebot.adapters.onebot.v11 import (
     MessageEvent,
     MessageSegment,
 )
+from nonebot.adapters.onebot.v11.exception import ActionFailed, NetworkError
+from nonebot.exception import ApiNotAvailable
 from nonebot.log import logger
 from nonebot.params import Depends
 from nonebot.rule import Rule
@@ -41,13 +44,19 @@ from ..bot_utils import (
 )
 from ..settings import config
 from ..services.contracts import ChatMessage, InvocationContext, MessageDeliveryError
-from ..services.messages import describe_message
+from ..services.messages import delivery_error, describe_message, sent_message_id
 from .context import HarnessContext
+from .delivery import ParagraphSender
 from .harness import AgentHarness
 from .integration import get_sysprompt, blocked_by_unsafe
 from .service import get_harness
 from .tools import AgentDependencies
-from .types import AgentRequestError, HarnessEvent
+from .types import (
+    AgentRequestError,
+    HarnessEvent,
+    MissingResponseError,
+    PromptInjection,
+)
 
 Help.append_help("""
 【AI 助手】
@@ -130,11 +139,12 @@ LLMMatcher = on_message(rule=Rule(strict_to_me, not_from_bot, has_text), priorit
 
 
 class ModelLogger:
-    """Observe model body text without publishing it to QQ."""
+    """Log model responses and optionally publish complete paragraphs."""
 
-    def __init__(self) -> None:
+    def __init__(self, send: Callable[[str], Awaitable[None]] | None = None) -> None:
         self.parts: list[str] = []
         self.session_id = ""
+        self.paragraphs = ParagraphSender(send) if send is not None else None
 
     def flush(self) -> None:
         if self.parts:
@@ -149,6 +159,8 @@ class ModelLogger:
             self.flush()
         elif event.kind == "compaction_failed":
             logger.warning("AI 历史摘要失败，本轮回答已保存。")
+        if self.paragraphs is not None:
+            await self.paragraphs(event)
 
 
 @LLMMatcher.handle()
@@ -200,7 +212,16 @@ async def llm(
     if agent.max_tokens is not None:
         settings["max_tokens"] = agent.max_tokens
     anchor, quoted = describe_event(event)
-    observer = ModelLogger()
+
+    async def send_paragraph(text: str) -> None:
+        try:
+            result = await bot.send(event, MessageSegment.text(text))
+        except (ActionFailed, NetworkError, ApiNotAvailable) as error:
+            raise delivery_error(error) from error
+        sent_message_id(result)
+
+    send_tool_enabled = agent.use_send_tool and agent.prompt_injection != "none"
+    observer = ModelLogger(None if send_tool_enabled else send_paragraph)
     bound = harness.bind(
         HarnessContext(
             session_id=session_id,
@@ -227,10 +248,15 @@ async def llm(
             instructions=agent.prompt,
             model_settings=settings,
             unsafe=agent.unsafe,
+            use_send_tool=agent.use_send_tool,
+            prompt_injection=agent.prompt_injection,
             on_event=observer,
         )
     except AgentRequestError as error:
         await LLMMatcher.finish(reply_segment(event.message_id) + str(error))
+    except MissingResponseError as error:
+        logger.warning("AI 未发送回应 [{}]：{}", session_id, error)
+        await LLMMatcher.finish(str(error))
     except MessageDeliveryError as error:
         logger.warning("AI 消息发送失败 [{}]：{}", session_id, error)
         # The delivery path itself failed. Do not replay the text or send an
@@ -400,6 +426,16 @@ add_agent_cmd = Alconna(
     Option("--max_tokens|-m", Args["max_tokens", int], help_text="最大输出长度"),
     Option("--thinking|-T", Args["thinking", bool], help_text="是否开启思考模式"),
     Option(
+        "--use_send_tool",
+        Args["use_send_tool", bool],
+        help_text="是否通过 send 工具发言",
+    ),
+    Option(
+        "--prompt_injection",
+        Args["prompt_injection", PromptInjection],
+        help_text="提示词注入位置：before、after 或 none",
+    ),
+    Option(
         "--unsafe|-u",
         Args["unsafe", bool],
         help_text="是否标记为unsafe（仅限私聊会话使用）",
@@ -427,6 +463,8 @@ async def add_agent(
             "  -p/--presence_penalty <值> —— 存在惩罚 (默认0.0)\n"
             "  -m/--max_tokens <值> —— 最大输出长度\n"
             "  -T/--thinking —— 是否开启思考模式 (默认False)\n"
+            "  --use_send_tool <值> —— 使用 send 工具发言，False 时按完整段落流式发送 (默认True)\n"
+            "  --prompt_injection <before|after|none> —— 提示词注入位置 (默认before，none自动关闭send等交互工具)\n"
             "  -u/--unsafe <值> —— 标记为 unsafe（仅限私聊会话使用，默认False)\n",
             at_sender=at_sender(event),
         )
@@ -454,6 +492,10 @@ async def add_agent(
         agent.thinking = t
     if (u := arp.query[bool]("unsafe.unsafe")) is not None:
         agent.unsafe = u
+    if (s := arp.query[bool]("use_send_tool.use_send_tool")) is not None:
+        agent.use_send_tool = s
+    if (placement := arp.query[str]("prompt_injection.prompt_injection")) is not None:
+        agent.prompt_injection = cast(PromptInjection, placement)
     await agent.insert()
     await AddAgentMatcher.finish(
         f"\n已成功添加智能体 {agent_name.result}",
@@ -516,6 +558,16 @@ edit_agent_cmd = Alconna(
     Option("--max_tokens|-m", Args["max_tokens", int], help_text="最大输出长度"),
     Option("--thinking|-T", Args["thinking", bool], help_text="是否开启思考模式"),
     Option(
+        "--use_send_tool",
+        Args["use_send_tool", bool],
+        help_text="是否通过 send 工具发言",
+    ),
+    Option(
+        "--prompt_injection",
+        Args["prompt_injection", PromptInjection],
+        help_text="提示词注入位置：before、after 或 none",
+    ),
+    Option(
         "--unsafe|-u",
         Args["unsafe", bool],
         help_text="是否标记为unsafe（仅限私聊会话使用）",
@@ -543,6 +595,8 @@ async def edit_agent(
             "  -p/--presence_penalty <值> —— 存在惩罚\n"
             "  -m/--max_tokens <值> —— 最大输出长度\n"
             "  -T/--thinking —— 是否开启思考模式 (默认False)\n"
+            "  --use_send_tool <值> —— 使用 send 工具发言，False 时按完整段落流式发送 (默认True)\n"
+            "  --prompt_injection <before|after|none> —— 提示词注入位置 (默认before，none自动关闭send等交互工具)\n"
             "  -u/--unsafe <值> —— 标记为 unsafe（仅限私聊会话使用，默认False)\n",
             at_sender=at_sender(event),
         )
@@ -576,6 +630,10 @@ async def edit_agent(
         updates["thinking"] = t
     if (u := arp.query[bool]("unsafe.unsafe")) is not None:
         updates["unsafe"] = u
+    if (s := arp.query[bool]("use_send_tool.use_send_tool")) is not None:
+        updates["use_send_tool"] = s
+    if (placement := arp.query[str]("prompt_injection.prompt_injection")) is not None:
+        updates["prompt_injection"] = placement
 
     if not updates:
         await EditAgentMatcher.finish(

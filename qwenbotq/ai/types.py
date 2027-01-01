@@ -17,6 +17,8 @@ from pydantic_ai.usage import RunUsage
 from ..services.contracts import InvocationContext
 from .context import HarnessContext
 
+PromptInjection = Literal["before", "after", "none"]
+
 
 @dataclass(frozen=True)
 class ModelSpec:
@@ -36,6 +38,12 @@ class RunRequest:
     model_settings: ModelSettings = field(default_factory=lambda: ModelSettings())
     unsafe: bool = False
     context: InvocationContext | None = None
+    use_send_tool: bool = True
+    prompt_injection: PromptInjection = "before"
+
+    @property
+    def send_tool_enabled(self) -> bool:
+        return self.use_send_tool and self.prompt_injection != "none"
 
     @property
     def harness_context(self) -> HarnessContext:
@@ -82,3 +90,10 @@ EventHandler = Callable[[HarnessEvent], Awaitable[None]]
 
 class AgentRequestError(ValueError):
     """The request violates the selected model or session policy."""
+
+
+class MissingResponseError(RuntimeError):
+    """The model finished without sending or aborting after one reminder."""
+
+    def __init__(self) -> None:
+        super().__init__("模型未能正常回应，请联系开发者")

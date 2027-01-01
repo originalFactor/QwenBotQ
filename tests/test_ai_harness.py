@@ -140,9 +140,9 @@ def test_unconfigured_tools_are_hidden_and_current_instructions_replace_old_ones
         harness = make_harness(FunctionModel(stream_function=stream))
         await harness.run(request(instructions="旧提示"))
         await harness.run(request(instructions="新提示"))
-        assert seen[0].startswith("旧提示\n")
-        assert seen[1].startswith("新提示\n") and "旧提示" not in seen[1]
-        assert all("abort" in instructions for instructions in seen)
+        assert all(instructions.startswith("交互指引：") for instructions in seen)
+        assert seen[0].endswith("\n旧提示")
+        assert seen[1].endswith("\n新提示") and "旧提示" not in seen[1]
         history = await harness.store.load("u1")
         assert len(history.messages) == 4
         assert all(

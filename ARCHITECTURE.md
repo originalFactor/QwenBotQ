@@ -121,15 +121,23 @@ Harness 显式迭代模型请求节点和工具节点，Pydantic AI 负责 schem
 
 `ai/budget.py` 通过原生 `prepare_model_request` capability 在每次请求前收紧输出上限，主对话、工具循环和摘要共用。已知窗口时为消息、当前指令和工具定义估计保留输入及封装空间，再取用户／模型输出上限与剩余量中的较小值，最少1且严格小于窗口；未知窗口保留原设置。不修改配置、元数据或共享模型状态，输出容量与请求次数预算分别处理。字符估计不等于服务端分词，过大的输入仍由原有压缩／拒绝路径和服务端校验处理。
 
+运行技能位于 `ai/skills/<名称>/SKILL.md`，用于指导机器人模型理解插件概念和执行操作流程。组合根在 AI 启动时调用 `load_builtin_skills()` 读取 YAML 元数据与 Markdown 正文，通过 `AgentHarness(skills=...)` 注入；普通导入不读技能文件，独立 harness 默认无技能。系统指令只包含名称和用途目录，正文通过原生 `read_skill(name)` 按需返回。工具只按已加载名称查表，不访问模型指定的文件路径；读取仍受普通工具预算和超时约束，不改变依赖注入或业务权限。仓库开发约定由 `AGENTS.md` 承担。
+
 内部 API 用于将本插件其他业务预注册给 harness。`ai/feature_tools.py` 声明业务工具，`ai/dependencies.py` 按实际消息与组件就绪状态绑定服务。工具不模拟命令字符串、不调用 matcher；签到、转账、榜单、绑定、图库搜索和群管理命令复用 `services/`。群号、付款来源和引用消息不接受模型覆盖，管理工具按权限隐藏，服务执行时仍验证角色与引用消息来源。
 
 `ai/context.py` 的冻结 `HarnessContext` 汇总当前调用者、会话和 `InvocationContext`，提供当前群、机器人、身份标记及触发／引用消息的快捷属性。QQ 入口每条消息调用 `harness.bind(context)`，得到不拥有资源的 `BoundAgentHarness`；其 `run` 创建原生请求并委托共享 harness，绑定不修改共享状态。原始 `RunRequest` 通过 `harness_context` 暴露同一作用域，依赖工厂据此绑定服务，并将 invocation 传入 `AgentDependencies`；工具通过 `ctx.deps.context` 读取。上下文不作为模型参数，显式参数保留操作所需的目标、内容和选项。同群历史共享而每次调用的身份独立，私聊的 `group_id` 为 None；未注入 InvocationContext 时不授予业务服务。
 
-`send` 是声明式业务工具，通过注入的 `MessageService` 在执行时发送到当前会话，可以多次调用，返回已发送消息 ID。默认不引用，模型可显式提供本会话内可验证的回复目标。模型正文由 `ModelLogger` 写入日志，`answer`、`completed` 与摘要事件不会自动发言。工具结果、发送记录与正文仍保存在原生模型历史中。
+智能体、`RunRequest` 与绑定调用提供 `prompt_injection`：before（默认）、after、none。精简交互指引与技能目录作为整体放在自定义系统提示词前／后；通用提示词不再复述工具 schema 中的上下文、权限和流程。none 只传自定义指令，并关闭 send、abort、read_skill，普通业务／搜索／历史工具和可信上下文继续按原规则提供。技能 toolset 按本轮开关添加，其他特殊工具使用原生过滤，不修改共享 toolset。
 
-发送请求仅包含当前会话对应的 `user_id` 或 `group_id`，不把另一目标字段设为 null。业务参数或权限拒绝仍使用可重试的 `FeatureError`；发送接口拒绝、网络异常、不可用或回执格式错误使用独立的 `MessageDeliveryError`，不会进入模型重试循环。QQ 层记录会话及有限的返回码／错误描述后结束，不再通过发送故障通道补发失败提示。发送结果未知时不自动重放。
+send 模式保留完整的必要发言协议：正文和最终回答不可见，问候／澄清／进展／结果均须实际调用 send，角色文风不改变通道，结束前须确认应告知用户的内容已发送；简短示例说明真正的工具调用与正文回复的区别。相同约束也写入 send 工具说明，基础交互不依赖模型先读取运行技能。
 
-`abort` 使用原生 ToolOutput，选择后立即终止，不再调用模型，也不保存本轮模型历史；同响应的工具（包括 `send`）通过 early 策略跳过。此前步骤已经完成的发送与业务操作不能撤销。
+原生 output_validator 在本轮 send 可用且没有成功发送时拦截文本结束，第一次以 ModelRetry 注入“使用 send 回应或 abort”的提醒并继续同一图；再次遗漏抛出独立的 MissingResponseError，QQ 入口发送“模型未能正常回应，请联系开发者”。Aborted 直接通过。成功发送与已提醒标记只存在于本次 _generate 调用，依据原生工具成功结果更新，不扫描旧历史；业务操作不重跑，失败不提交本轮历史，提醒共用原请求预算和 deadline。流式模式或缺少 send 服务的独立 harness 不执行检查，也不会自动转发遗漏的正文。
+
+`use_send_tool` 默认 True；实际发言条件为 `request.send_tool_enabled`，即 use_send_tool 且 prompt_injection 不是 none。开启时，声明式 `send` 通过注入的 `MessageService` 即时发送到当前会话，可以多次调用并返回消息 ID；默认不引用，可显式指定本会话内可验证的回复目标，正文由 `ModelLogger` 记录。关闭时，QQ 使用同一有效条件将正文增量交给无 NoneBot 依赖的 `ai/delivery.py`，空行处发送完整段落，普通工具调用前及回答保存后补发尾段。`completed` 与摘要事件不会重发正文，工具结果、发送工具记录与正文仍保存在原生模型历史中。
+
+`abort` 使用原生 ToolOutput，选择后立即终止，不再调用模型，也不保存本轮模型历史；同响应的工具（包括 `send`）通过 early 策略跳过。流式正文模式丢弃未发送的尾段，已经发送的段落、工具消息及其他业务操作不能撤销。
+
+发送请求仅包含当前会话对应的 `user_id` 或 `group_id`，不把另一目标字段设为 null。业务参数或权限拒绝仍使用可重试的 `FeatureError`；发送接口拒绝、网络异常、不可用或回执格式错误使用独立的 `MessageDeliveryError`，不会进入模型重试循环。QQ 层记录会话及有限的返回码／错误描述后结束，不再通过发送故障通道补发失败提示。流式正文发送同样分类；发送结果未知时不自动重放。生成中失败不提交本轮历史，回答保存后尾段发送失败仍保留已提交的模型历史。
 
 聊天消息不在本项目持久化，也不注册全量消息观察器。`services/onebot_messages.py` 通过 OneBot 读取服务端历史；适配器用触发消息和直接引用的类型化快照构造 `InvocationContext`。群聊／私聊历史使用 NapCat 兼容扩展，将触发 ID 固定传入 `message_seq`，不依赖模型执行时的最新消息，也不比较 QQ 消息 ID 的大小。返回最多100条，按服务端先后顺序截取到锚点。缺失扩展或锚点时报明确错误，不改查最新消息。消息段数组与 CQ 字符串统一走适配器的 Pydantic 验证接口；输入引用深度1，显式查询可展开0到5层。每次查看都必须证明当前会话归属，缺少来源字段时用会话历史查询匹配精确 ID。协议调查见 [ONEBOT_HISTORY.md](docs/ONEBOT_HISTORY.md)。
 

@@ -22,6 +22,7 @@ from .dependencies import build_dependencies, release_dependencies
 from .feature_tools import business_toolset
 from .harness import AgentHarness
 from .service import _set_harness
+from .skills import load_builtin_skills
 from .store import MongoConversationStore
 from .tools import AgentDependencies, default_toolset
 from .types import ModelSpec
@@ -67,6 +68,7 @@ async def start_ai() -> None:
         dependencies=lambda request: build_dependencies(request, search),
         release_dependencies=release_dependencies,
         toolsets=[default_toolset, business_toolset],
+        skills=load_builtin_skills(),
         usage_limits=UsageLimits(
             request_limit=budgets.max_requests,
             tool_calls_limit=budgets.max_tool_calls,
