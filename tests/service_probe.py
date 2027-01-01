@@ -28,6 +28,9 @@ from qwenbotq.services.contracts import FeatureError
 from qwenbotq.services.group import GroupService
 from qwenbotq.services.users import UserService
 from qwenbotq.services import galleries as gallery_module
+from qwenbotq.services import admin as admin_module
+from qwenbotq.services import assistant as assistant_module
+from qwenbotq.services.assistant import AssistantService
 from qwenbotq.services.galleries import GalleryService
 
 
@@ -121,6 +124,74 @@ async def verify_services():
     for session_id, superuser in [("g777", True), ("u1", False)]:
         with pytest.raises(FeatureError):
             await AdminService(session_id, superuser, True).renew_vip("u2", 1)
+    for session_id in ("g777", "u1"):
+        with pytest.raises(FeatureError, match="仅超级用户"):
+            await AdminService(session_id, False, True).set_group_unsafe("g777", True)
+
+    set_unsafe = AsyncMock()
+    with patch.object(admin_module, "set_session_unsafe_allowed", set_unsafe):
+        admin = AdminService("u123", True, False)
+        for target in ["u7", "777", "g0", "g-1", "g1junk"]:
+            with pytest.raises(FeatureError):
+                await admin.set_group_unsafe(target, True)
+        set_unsafe.assert_not_awaited()
+        await admin.set_group_unsafe("g777", True)
+        await admin.set_group_unsafe("g777", False)
+        assert [call.args for call in set_unsafe.await_args_list] == [
+            ("g777", True),
+            ("g777", False),
+        ]
+        group_admin = AdminService("g777", True, False)
+        await group_admin.set_group_unsafe("g777", True)
+        await group_admin.set_group_unsafe("g777", False)
+        assert set_unsafe.await_count == 4
+        with pytest.raises(FeatureError, match="只能授权或撤销本群"):
+            await group_admin.set_group_unsafe("g888", True)
+        with pytest.raises(FeatureError, match="群聊或私聊"):
+            await AdminService("invalid", True, False).set_group_unsafe("g777", True)
+        assert set_unsafe.await_count == 4
+
+    settings = dependencies.config.ai
+    assert settings is not None
+    assistant = AssistantService("g777", "1", settings, True)
+    permitted = AsyncMock(return_value=False)
+    select = AsyncMock()
+    with (
+        patch.object(assistant_module, "get_session_unsafe_allowed", permitted),
+        patch.object(assistant_module, "set_session_agent", select),
+    ):
+        with pytest.raises(FeatureError, match="unsafe 使用授权"):
+            await assistant.use_agent("UNSAFE")
+        select.assert_not_awaited()
+        permitted.return_value = True
+        await assistant.use_agent("UNSAFE")
+        select.assert_awaited_once_with("g777", "UNSAFE")
+        with pytest.raises(FeatureError, match="仅本群"):
+            await replace(assistant, can_manage_session=False).use_agent("UNSAFE")
+        # Custom unsafe agents share the same gate as the built-in name.
+        with patch.object(
+            assistant_module,
+            "get_agent",
+            AsyncMock(return_value=SimpleNamespace(unsafe=True)),
+        ):
+            permitted.return_value = False
+            with pytest.raises(FeatureError, match="unsafe 使用授权"):
+                await assistant.use_agent("custom")
+        permitted.return_value = True
+        await replace(assistant, session_id="u1", can_manage_session=False).use_agent(
+            "UNSAFE"
+        )
+        permitted.return_value = False
+        await assistant.use_agent("DEFAULT")
+        with (
+            patch.object(
+                assistant_module, "get_vip", AsyncMock(return_value=(True, None))
+            ),
+            patch.object(
+                assistant_module, "get_session_agent", AsyncMock(return_value="UNSAFE")
+            ),
+        ):
+            assert not (await assistant.session_info()).unsafe_allowed
 
     thumbnail = AsyncMock(return_value=b"image")
     gallery = SimpleNamespace(
@@ -179,6 +250,7 @@ async def verify_services():
         ctx = RunContext(deps=deps, model=TestModel(), usage=RunUsage())
         names = await business_toolset.get_tools(ctx)
         assert "daily_sign_in" in names and "mute_group_member" not in names
+        assert "set_group_unsafe" not in names
         with patch.object(
             runtime,
             "is_ready",
@@ -205,6 +277,7 @@ async def verify_services():
         assert privileged.group is None and privileged.admin is not None
         names = await business_toolset.get_tools(replace(ctx, deps=privileged))
         assert "renew_ai_vip" in names and "list_recall_listeners" in names
+        assert "set_group_unsafe" in names
     # Supplying only identity must not resolve a bot or grant business authority.
     with patch.object(dependencies, "get_bot", side_effect=AssertionError):
         untrusted = dependencies.build_dependencies(

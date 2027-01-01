@@ -21,6 +21,7 @@ from nonebot.adapters.onebot.v11.exception import ActionFailed, NetworkError
 from nonebot.exception import ApiNotAvailable
 from nonebot.log import logger
 from nonebot.params import Depends
+from nonebot.permission import SUPERUSER
 from nonebot.rule import Rule
 from nonebot_plugin_alconna import MultiVar, on_alconna, Match
 from pydantic_ai.exceptions import AgentRunError
@@ -33,6 +34,7 @@ from ..database import (
     get_vip,
     Agent,
     get_session_agent,
+    get_session_unsafe_allowed,
     set_session_agent,
 )
 from ..bot_utils import (
@@ -43,12 +45,19 @@ from ..bot_utils import (
     is_group_admin_or_owner,
 )
 from ..settings import config
-from ..services.contracts import ChatMessage, InvocationContext, MessageDeliveryError
+from ..services.admin import AdminService
+from ..services.assistant import AssistantService
+from ..services.contracts import (
+    ChatMessage,
+    FeatureError,
+    InvocationContext,
+    MessageDeliveryError,
+)
 from ..services.messages import delivery_error, describe_message, sent_message_id
 from .context import HarnessContext
 from .delivery import ParagraphSender
 from .harness import AgentHarness
-from .integration import get_sysprompt, blocked_by_unsafe
+from .integration import get_sysprompt
 from .service import get_harness
 from .tools import AgentDependencies
 from .types import (
@@ -62,14 +71,18 @@ Help.append_help("""
 【AI 助手】
 @我 <消息> — 与 AI 对话
 可直接用自然语言请求签到、转账、搜索等功能；误唤醒时 AI 可静默退出
-使用智能体 <名称> — 切换本会话智能体（群聊仅群管/群主，unsafe 仅私聊可用）
+使用智能体 <名称> — 切换本会话智能体（群聊仅群管/群主或超管，unsafe 群聊需超管授权）
 更改模型 [模型ID] — 切换 AI 模型
 会话信息 — 查看当前会话状态
-添加智能体 <名称> <提示词> [选项] — 添加智能体（--unsafe 标记仅私聊可用）
+添加智能体 <名称> <提示词> [选项] — 添加智能体（unsafe 私聊默认可用，群聊需超管授权）
 清空上下文 — 清空当前会话上下文（群聊仅群管/群主，私聊任意用户可自行清空）
 删除智能体 <名称> — 删除智能体（创建者或超级管理员）
 修改智能体 <名称> [选项] — 修改智能体属性（创建者或超级管理员）
 !renewvip <会话ID> <天数> — 续期 AI VIP（仅超级管理员）
+""")
+Help.append_superuser_help("""
+【AI unsafe 授权】
+!unsafe [群会话ID] <True|False> — 授权或撤销群聊使用 unsafe（仅超管，群内可省略会话ID）
 """)
 
 
@@ -188,9 +201,11 @@ async def llm(
         await set_session_agent(session_id, "DEFAULT")
         agent = await get_sysprompt("DEFAULT")
     assert agent is not None
-    if blocked_by_unsafe(agent, session_id):
+    unsafe_allowed = await get_session_unsafe_allowed(session_id)
+    if agent.unsafe and not unsafe_allowed:
         await LLMMatcher.finish(
-            "\n该智能体仅限私聊会话使用。", at_sender=at_sender(event)
+            "\n本群尚未获得 unsafe 使用授权，请联系超级管理员。",
+            at_sender=at_sender(event),
         )
 
     prompt = event.get_plaintext().strip()
@@ -230,6 +245,7 @@ async def llm(
                 bot_id=bot.self_id,
                 is_superuser=event.get_user_id() in config.supermgr_ids,
                 is_group_admin=is_group_admin_or_owner(event),
+                unsafe_allowed=unsafe_allowed,
                 reply_id=event.reply.message_id if event.reply else None,
                 message_id=event.message_id,
                 message_anchor=anchor,
@@ -299,30 +315,59 @@ async def set_prompt(
 
     session_id = get_session_id(event)
 
-    # 群聊切换会话智能体仅限群管/群主或超级管理员
-    if session_id.startswith("g") and (
-        event.get_user_id() not in config.supermgr_ids
-        and not is_group_admin_or_owner(event)
-    ):
-        await PromptMatcher.finish(
-            "\n仅群管/群主（或超级管理员）可以切换本群智能体。",
-            at_sender=at_sender(event),
-        )
-
-    agent = await get_sysprompt(prompt_name.result)
-
-    if not agent:
-        await PromptMatcher.finish("\n智能体不存在。", at_sender=at_sender(event))
-
-    if blocked_by_unsafe(agent, session_id):
-        await PromptMatcher.finish(
-            "\n该智能体仅限私聊会话使用。", at_sender=at_sender(event)
-        )
-
-    await set_session_agent(session_id, prompt_name.result)
-    await PromptMatcher.finish(
-        "\n已尝试更新本会话的系统提示词", at_sender=at_sender(event)
+    assert config.ai
+    service = AssistantService(
+        session_id,
+        event.get_user_id(),
+        config.ai,
+        event.get_user_id() in config.supermgr_ids or is_group_admin_or_owner(event),
     )
+    try:
+        result = await service.use_agent(prompt_name.result)
+    except FeatureError as error:
+        await PromptMatcher.finish("\n" + str(error), at_sender=at_sender(event))
+    await PromptMatcher.finish("\n" + result, at_sender=at_sender(event))
+
+
+unsafe_cmd = Alconna("!unsafe", Args["session_id?", str]["enabled?", bool])
+UnsafeMatcher = on_alconna(
+    unsafe_cmd,
+    permission=SUPERUSER,
+    priority=1,
+    block=True,
+)
+
+
+@UnsafeMatcher.handle()
+async def set_unsafe(
+    session_id: Match[str],
+    enabled: Match[bool],
+    event: MessageEvent,
+) -> NoReturn:
+    current_session = get_session_id(event)
+    if (
+        current_session.startswith("g")
+        and session_id.available
+        and not enabled.available
+        and session_id.result.lower() in ("true", "false")
+    ):
+        target = current_session
+        allow = session_id.result.lower() == "true"
+    elif session_id.available and enabled.available:
+        target = session_id.result
+        allow = enabled.result
+    else:
+        await UnsafeMatcher.finish(
+            "用法：群内 !unsafe <True|False>；私聊 !unsafe <群会话ID，如 g123456> <True|False>"
+        )
+    service = AdminService(
+        current_session, event.get_user_id() in config.supermgr_ids, False
+    )
+    try:
+        result = await service.set_group_unsafe(target, allow)
+    except FeatureError as error:
+        await UnsafeMatcher.finish(str(error))
+    await UnsafeMatcher.finish(result)
 
 
 # 清空当前会话上下文
@@ -404,9 +449,11 @@ async def session_info(
     session_id = get_session_id(event)
     vip = await get_vip(session_id)
     agent = await get_session_agent(session_id)
+    unsafe_allowed = await get_session_unsafe_allowed(session_id)
     await SessionMatcher.finish(
         f"\n会话 ID：{session_id}\n"
         f"当前智能体：{agent}\n"
+        f"unsafe 使用：{'允许' if unsafe_allowed else '未授权（需超管授权）'}\n"
         f"VIP 到期：{vip[1].strftime('%Y-%m-%d') if vip[1] and vip[1] > date.today() else '未开通'}",
         at_sender=at_sender(event),
     )
@@ -438,7 +485,7 @@ add_agent_cmd = Alconna(
     Option(
         "--unsafe|-u",
         Args["unsafe", bool],
-        help_text="是否标记为unsafe（仅限私聊会话使用）",
+        help_text="是否标记为unsafe（私聊默认允许，群聊需超管授权）",
     ),
 )
 AddAgentMatcher = on_alconna(add_agent_cmd, block=True)
@@ -465,7 +512,7 @@ async def add_agent(
             "  -T/--thinking —— 是否开启思考模式 (默认False)\n"
             "  --use_send_tool <值> —— 使用 send 工具发言，False 时按完整段落流式发送 (默认True)\n"
             "  --prompt_injection <before|after|none> —— 提示词注入位置 (默认before，none自动关闭send等交互工具)\n"
-            "  -u/--unsafe <值> —— 标记为 unsafe（仅限私聊会话使用，默认False)\n",
+            "  -u/--unsafe <值> —— 标记为 unsafe（私聊默认允许，群聊需超管授权，默认False)\n",
             at_sender=at_sender(event),
         )
 
@@ -570,7 +617,7 @@ edit_agent_cmd = Alconna(
     Option(
         "--unsafe|-u",
         Args["unsafe", bool],
-        help_text="是否标记为unsafe（仅限私聊会话使用）",
+        help_text="是否标记为unsafe（私聊默认允许，群聊需超管授权）",
     ),
 )
 EditAgentMatcher = on_alconna(edit_agent_cmd, block=True)
@@ -597,7 +644,7 @@ async def edit_agent(
             "  -T/--thinking —— 是否开启思考模式 (默认False)\n"
             "  --use_send_tool <值> —— 使用 send 工具发言，False 时按完整段落流式发送 (默认True)\n"
             "  --prompt_injection <before|after|none> —— 提示词注入位置 (默认before，none自动关闭send等交互工具)\n"
-            "  -u/--unsafe <值> —— 标记为 unsafe（仅限私聊会话使用，默认False)\n",
+            "  -u/--unsafe <值> —— 标记为 unsafe（私聊默认允许，群聊需超管授权，默认False)\n",
             at_sender=at_sender(event),
         )
 

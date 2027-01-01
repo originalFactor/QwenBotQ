@@ -220,6 +220,7 @@ def test_business_schemas_expose_operation_targets_without_current_scope_argumen
             "mute_group_member": {"user_id", "seconds"},
             "get_user_info": {"user_id"},
             "renew_ai_vip": {"session_id", "days"},
+            "set_group_unsafe": {"session_id", "enabled"},
         }.items():
             schema = tools[name].tool_def.parameters_json_schema
             assert set(schema["properties"]) == expected
@@ -270,7 +271,7 @@ def test_bound_run_forwards_options_and_preserves_existing_validation():
             assert context.bot_id is None and context.message_id is None
             assert context.message_anchor is None and context.quoted_message is None
             assert not context.is_superuser and not context.is_group_admin
-            with pytest.raises(AgentRequestError, match="仅限私聊"):
+            with pytest.raises(AgentRequestError, match="unsafe 使用授权"):
                 await harness.bind(replace(context, session_id="g3")).run(
                     "群请求", model="test", unsafe=True
                 )

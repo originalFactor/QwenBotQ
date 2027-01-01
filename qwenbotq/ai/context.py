@@ -39,6 +39,14 @@ class HarnessContext:
         return self.invocation is not None and self.invocation.is_group_admin
 
     @property
+    def unsafe_allowed(self) -> bool:
+        return self.session_id.startswith("u") or (
+            self.group_id is not None
+            and self.invocation is not None
+            and self.invocation.unsafe_allowed
+        )
+
+    @property
     def message_id(self) -> int | None:
         return self.invocation.message_id if self.invocation is not None else None
 

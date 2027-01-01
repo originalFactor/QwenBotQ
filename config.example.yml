@@ -36,7 +36,9 @@ ai:
       use_send_tool: true # 通过 send 工具发言；false 时隐藏 send，正文按空行分隔的完整段落流式发送
       prompt_injection: before # before=置于本智能体提示词前，after=置于后，none=不注入；none 自动关闭 send/abort/read_skill，改为正文流式回复
 
-    # unsafe 提示词（可选，不填则关闭；unsafe 智能体仅限私聊会话使用）
+    # unsafe 提示词（可选，不填时 UNSAFE 沿用 default 提示词）
+    # 私聊默认允许使用；超管在群内 !unsafe True 授权本群，!unsafe False 撤销
+    # 也可由超管私聊 !unsafe g{群号} True/False 管理指定群
     unsafe:
       prompt: "你的自定义提示词" # （*）
       temperature: 1.0

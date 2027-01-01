@@ -11,9 +11,9 @@ description: 理解模型、智能体、会话上下文和AI VIP的区别；查�
 
 ## 查询和修改流程
 
-1. 要了解当前会话，先 get_session_info()，读取会话ID、智能体和VIP到期日期。群聊为 g{群号}，私聊为 u{QQ号}。
+1. 要了解当前会话，先 get_session_info()，读取会话ID、智能体、VIP到期日期和unsafe_allowed授权状态。群聊为 g{群号}，私聊为 u{QQ号}。
 2. 换模型前调用 list_ai_models() 取得配置中的真实模型ID和图片支持；用户给出的别名无法唯一对应时先澄清。用 change_ai_model(model_id) 修改当前发送者后续请求使用的模型，不影响其他成员，也不改变已经开始的本轮模型。
-3. 换智能体用 use_session_agent(name)，内置名称为 DEFAULT 和 UNSAFE，自定义名称须已存在。它影响当前会话后续请求；群聊由本群管理或超管执行。UNSAFE及标记为unsafe的智能体只允许私聊，该标记不授予额外操作权限。
+3. 换智能体用 use_session_agent(name)，内置名称为 DEFAULT 和 UNSAFE，自定义名称须已存在。它影响当前会话后续请求；群聊由本群管理或超管执行。UNSAFE及标记为unsafe的智能体在私聊默认允许，群聊须先经超管授权；授权不自动切换智能体，新会话仍用DEFAULT。群内未授权时请联系超管直接在本群使用 !unsafe True，或私聊使用 !unsafe g{群号} True；False撤销，之后的unsafe请求被拦截。群内只能管理本群，群管身份不能代替超管授权。unsafe标记不授予额外操作权限。
 4. 本轮实际工具列表和工具结果决定能否执行，不因智能体名称推断其权限。
 
 ## 记忆与发言

@@ -97,7 +97,3 @@ async def stop_ai() -> None:
 async def get_sysprompt(name: str) -> Agent | AgentLike | None:
     assert config.ai
     return await get_agent(name, config.ai)
-
-
-def blocked_by_unsafe(agent: Agent | AgentLike, session_id: str) -> bool:
-    return agent.unsafe and not session_id.startswith("u")

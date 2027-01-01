@@ -263,7 +263,7 @@ async def review_group_request(
 
 @business_toolset.tool(prepare=requires("assistant"))
 async def get_session_info(ctx: RunContext[AgentDependencies]) -> SessionInfo:
-    """查看当前会话ID、使用的智能体及AI VIP到期日期。"""
+    """查看当前会话ID、智能体、AI VIP到期日期与unsafe使用授权。"""
     assert ctx.deps.assistant is not None
     return await ctx.deps.assistant.session_info()
 
@@ -284,9 +284,20 @@ async def change_ai_model(ctx: RunContext[AgentDependencies], model_id: str) -> 
 
 @business_toolset.tool(prepare=requires("assistant", manage_session=True))
 async def use_session_agent(ctx: RunContext[AgentDependencies], name: str) -> str:
-    """切换本会话后续请求的智能体，群聊限群管理；unsafe智能体仅限私聊。"""
+    """切换本会话后续请求的智能体，群聊限群管理且unsafe须经超管授权。"""
     assert ctx.deps.assistant is not None
     return await ctx.deps.assistant.use_agent(name)
+
+
+@business_toolset.tool(prepare=requires("admin"))
+async def set_group_unsafe(
+    ctx: RunContext[AgentDependencies],
+    session_id: Annotated[str, Field(pattern=r"^g[1-9][0-9]{0,19}$")],
+    enabled: bool,
+) -> str:
+    """按超管明确请求授权或撤销指定群的unsafe使用权限，仅超管私聊可调用。"""
+    assert ctx.deps.admin is not None
+    return await ctx.deps.admin.set_group_unsafe(session_id, enabled)
 
 
 @business_toolset.tool(prepare=requires("admin"))

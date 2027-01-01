@@ -8,7 +8,13 @@ from dataclasses import dataclass
 from config.ai import AgentLike, LLMConfig
 
 from ..bot_utils import get_user
-from ..database import Agent, get_session_agent, get_vip, set_session_agent
+from ..database import (
+    Agent,
+    get_session_agent,
+    get_session_unsafe_allowed,
+    get_vip,
+    set_session_agent,
+)
 from .contracts import FeatureError, ModelInfo, SessionInfo
 
 
@@ -35,6 +41,7 @@ class AssistantService:
             session_id=self.session_id,
             agent=await get_session_agent(self.session_id),
             vip_expire=expire,
+            unsafe_allowed=await get_session_unsafe_allowed(self.session_id),
         )
 
     async def models(self) -> list[ModelInfo]:
@@ -61,7 +68,7 @@ class AssistantService:
         agent = await get_agent(name, self.settings)
         if agent is None:
             raise FeatureError("智能体不存在。")
-        if agent.unsafe and not self.session_id.startswith("u"):
-            raise FeatureError("该智能体仅限私聊会话使用。")
+        if agent.unsafe and not await get_session_unsafe_allowed(self.session_id):
+            raise FeatureError("本群尚未获得 unsafe 使用授权，请联系超级管理员。")
         await set_session_agent(self.session_id, name)
         return f"后续请求已使用智能体 {name}。"

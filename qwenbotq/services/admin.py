@@ -6,7 +6,7 @@
 from dataclasses import dataclass
 import re
 
-from ..database import buy_vip
+from ..database import buy_vip, set_session_unsafe_allowed
 from ..database.recallsess import (
     add_recall_session,
     get_recall_sessions,
@@ -31,6 +31,19 @@ class AdminService:
             raise FeatureError("会话ID或续期天数无效。")
         vip = await buy_vip(session_id, days)
         return f"已为 {session_id} 续期到 {vip.expire:%Y-%m-%d}。"
+
+    async def set_group_unsafe(self, session_id: str, enabled: bool) -> str:
+        if not self.is_superuser:
+            raise FeatureError("仅超级用户可以授权或撤销 unsafe 使用权限。")
+        if not re.fullmatch(r"g[1-9][0-9]{0,19}", session_id):
+            raise FeatureError("请使用群会话ID：g{群号}。")
+        if self.session_id.startswith("g"):
+            if session_id != self.session_id:
+                raise FeatureError("群聊中只能授权或撤销本群的 unsafe 使用权限。")
+        elif not self.session_id.startswith("u"):
+            raise FeatureError("请在群聊或私聊中管理 unsafe 使用权限。")
+        await set_session_unsafe_allowed(session_id, enabled)
+        return f"已{'授权' if enabled else '撤销'} {session_id} 使用 unsafe 智能体。"
 
     def authorize_recalls(self) -> None:
         self.authorize()

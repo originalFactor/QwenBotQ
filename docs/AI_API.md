@@ -17,8 +17,8 @@
 | 图库搜索 | `search_galleries`、`next_gallery_page` | 搜图功能就绪；与命令共享搜索状态，ExHentai 需 Cookies |
 | 群成员 | `find_group_members` | 当前群，最多返回20个匹配结果 |
 | 群管理 | `mute_group_member`、`kick_group_member`、`retract_replied_message`、`review_group_request` | 本群管理员／群主或超管；执行时重新检查权限及机器人角色 |
-| AI 设置 | `get_session_info`、`list_ai_models`、`change_ai_model`、`use_session_agent` | 改模型仅影响发送者；群聊切智能体限本群管理或超管，unsafe 限私聊 |
-| 超管功能 | `renew_ai_vip`、`list_recall_listeners`、`set_recall_listener` | 超管私聊；监听工具还要求撤回图片组件就绪 |
+| AI 设置 | `get_session_info`、`list_ai_models`、`change_ai_model`、`use_session_agent` | 改模型仅影响发送者；群聊切智能体限本群管理或超管，unsafe 群聊需超管授权；会话信息含 unsafe_allowed |
+| 超管功能 | `renew_ai_vip`、`set_group_unsafe`、`list_recall_listeners`、`set_recall_listener` | 超管私聊；群 unsafe 授权目标仅允许群会话ID，监听工具还要求撤回图片组件就绪 |
 | 联网搜索 | `web_search` | 已配置博查服务 |
 | 静默终止 | `abort` | 启用提示词注入时注册，不消耗普通业务工具次数 |
 
@@ -227,7 +227,7 @@ async def answer_for_session(session_id: str, user_id: str, model_id: str, text:
 
 NoneBot handler 可以使用 `Annotated[AgentHarness[AgentDependencies], Depends(get_harness)]` 注入同一个实例。AI 未启用、尚未就绪或已经关闭时，`get_harness()` 抛出 `RuntimeError`。调用者不要关闭机器人拥有的实例。普通 Python 提前导入插件入口后再让 NoneBot 加载同一入口不受支持；需要机器人集成的扩展应在主插件已加载后导入接口。
 
-这是受信任的进程内 API。QQ 适配层提供实际权限上下文，业务服务校验操作权限；直接调用的插件负责自己的身份与授权策略。`unsafe=True` 的请求仍由 harness 检查，仅允许 `u` 开头的私聊会话。`session_id` 决定历史与锁的作用域；群聊使用 `g{群号}`，私聊使用 `u{QQ号}`。`user_id` 是本次实际调用者。未提供 `InvocationContext` 的调用只注入搜索依赖，不获得机器人业务权限。
+这是受信任的进程内 API。QQ 适配层提供实际权限上下文，业务服务校验操作权限；直接调用的插件负责自己的身份与授权策略。`unsafe=True` 的请求由 harness 检查：`u` 开头的私聊默认允许，`g` 开头的群聊须携带可信 `InvocationContext.unsafe_allowed=True`，群管或超管身份本身不能绕过授权。QQ 入口每次从 `SessionAgent.unsafe_allowed` 读取群授权后注入，旧记录默认未授权；引擎不直接访问数据库。超管可直接在群内发送 `!unsafe True/False` 授权／撤销本群，显式指定群会话ID时也只能操作本群；也可在私聊通过 `!unsafe g{群号} True/False` 或 `set_group_unsafe(session_id, enabled)` 管理指定群。native 超管维护工具仍仅在私聊提供，群内通过固定命令授权。授权不切换智能体，撤销后后续 unsafe 请求会被拦截。`session_id` 决定历史与锁的作用域；群聊使用 `g{群号}`，私聊使用 `u{QQ号}`。`user_id` 是本次实际调用者。未提供 `InvocationContext` 的调用只注入搜索依赖，不获得机器人业务权限。
 
 ## 声明式工具
 

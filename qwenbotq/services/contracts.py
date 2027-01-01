@@ -29,6 +29,7 @@ class InvocationContext:
     message_id: int | None = None
     message_anchor: "ChatMessage | None" = None
     quoted_message: "ChatMessage | None" = None
+    unsafe_allowed: bool = False
 
 
 class ChatMessage(BaseModel):
@@ -136,6 +137,7 @@ class SessionInfo(BaseModel):
     session_id: str
     agent: str
     vip_expire: date | None
+    unsafe_allowed: bool = False
 
 
 class ModelInfo(BaseModel):
@@ -178,6 +180,7 @@ class AssistantActions(Protocol):
 
 class AdminActions(Protocol):
     async def renew_vip(self, session_id: str, days: int) -> str: ...
+    async def set_group_unsafe(self, session_id: str, enabled: bool) -> str: ...
     async def recall_sessions(self) -> list[str]: ...
     async def set_recall_listener(self, session_id: str, enabled: bool) -> str: ...
 

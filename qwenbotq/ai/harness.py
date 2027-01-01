@@ -454,8 +454,8 @@ class AgentHarness(Generic[DepsT]):
             )
         if not request.session_id or not request.user_id:
             raise AgentRequestError("session_id and user_id must not be empty")
-        if request.unsafe and not request.session_id.startswith("u"):
-            raise AgentRequestError("该智能体仅限私聊会话使用。")
+        if request.unsafe and not request.harness_context.unsafe_allowed:
+            raise AgentRequestError("本群尚未获得 unsafe 使用授权，请联系超级管理员。")
         if request.model not in self.models:
             raise AgentRequestError(f"Unknown model: {request.model}")
         spec = self.models[request.model]

@@ -18,6 +18,8 @@ from .sessionagent import (
     SessionAgent,
     get_session_agent,
     set_session_agent,
+    get_session_unsafe_allowed,
+    set_session_unsafe_allowed,
 )
 from .sessioncontext import (
     SessionContext,
@@ -44,6 +46,8 @@ __all__ = [
     "SessionAgent",
     "get_session_agent",
     "set_session_agent",
+    "get_session_unsafe_allowed",
+    "set_session_unsafe_allowed",
     "SessionContext",
     "get_session_context",
     "clear_session_context",
