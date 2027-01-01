@@ -52,6 +52,7 @@ def test_plain_core_import_has_no_bot_or_configuration_side_effects(tmp_path):
         "default",
         "full",
         "deepseek",
+        "deepseek_shared_gateway",
         "database_failure",
         "fileserver_failure",
         "feature_import_failure",

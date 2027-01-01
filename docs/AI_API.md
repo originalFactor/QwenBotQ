@@ -209,7 +209,7 @@ asyncio.run(main())
 
 `ModelSpec` 可设置 `context_length`、`max_tokens`、`support_images` 和默认空元组的 `native_tools`。`RunRequest.model_settings` 接受原生 `ModelSettings`；请求指定的输出上限优先于模型默认值，但两者都受本次可用窗口约束。图片输入使用 `prompt=["描述图片", ImageUrl("https://example.com/a.jpg")]`，并启用模型的 `support_images`。
 
-DeepSeek 风格服务端工具通过每个模型的 `server_tools: [deepseek_web_search, deepseek_read_url]` 配置，要求对应 API 的 `provider=deepseek`，两种 protocol 均支持。组合层把它们映射为 `WebSearchTool()`／`WebFetchTool()`，由主 agent 的 `NativeTool` capabilities 安装，摘要 agent 不安装。显式配置也支持网关模型别名；官方文档指定 `deepseek-flash`，部署者须确认其他后端的实际能力。独立调用可以直接使用 `ModelSpec(DeepSeekResponsesModel(...), native_tools=(WebSearchTool(), WebFetchTool()))`。签名、`kind`、引用与服务端用量交由 SDK 的原生消息处理，经过现有 encode/decode_history 保存，不依赖 `previous_response_id`。`prompt_injection=none` 不关闭这些联网能力。
+DeepSeek 风格服务端工具通过每个模型的 `server_tools: [deepseek_web_search, deepseek_read_url]` 配置，两种 protocol 均支持。非空列表会为该模型选择 DeepSeek 适配器，兼容 API 的 `provider` 缺省或为 `openai`（包括旧配置自动补全的值）；同一 API 下未启用工具的模型仍按 API 的 `provider` 选择适配器。组合层按 API 与实际 provider 缓存客户端，保留地址、密钥和共享 HTTP 客户端，不修改配置。工具映射为 `WebSearchTool()`／`WebFetchTool()`，由主 agent 的 `NativeTool` capabilities 安装，摘要 agent 不安装。显式配置也支持网关模型别名；官方文档指定 `deepseek-flash`，部署者须确认其他后端的实际能力。独立调用可以直接使用 `ModelSpec(DeepSeekResponsesModel(...), native_tools=(WebSearchTool(), WebFetchTool()))`。签名、`kind`、引用与服务端用量交由 SDK 的原生消息处理，经过现有 encode/decode_history 保存，不依赖 `previous_response_id`。`prompt_injection=none` 不关闭这些联网能力。
 
 `ai/budget.py` 的 `OutputBudget` 使用原生 `prepare_model_request` capability，在每次生成、工具结果后的继续生成以及摘要请求前计算输出上限。已知窗口时估计当前消息、指令和普通／输出工具定义的占用，再保留32个 token 的消息封装余量；最终输出上限至少1、严格小于整个窗口，且不超过显式或模型默认上限。没有指定输出上限时使用估计剩余量，没有已知窗口时维持原请求。只调整本次请求副本，不修改配置、模型元数据、调用者的 settings 或历史。元数据中 `context_length=max_tokens=163840` 可保留为能力描述，不应直接作为请求的完成预算。
 
@@ -301,6 +301,6 @@ async def observe(event):
 
 ## 验证
 
-`tests/test_ai_deepseek.py` 通过原生 adapter 和内存 SSE 验证 Chat／Responses 选择、服务端工具开关、签名历史的持久化回传、深度／图片搜索的结果变体与失败状态，以及 Responses 思考参数和摘要不声明联网工具。`tests/test_ai_web.py` 覆盖主动 Search／Fetch 请求、以文／以图搜图、图文混合结果、参数与响应校验、工具可见性和预算；运行时 `deepseek` 子进程场景还验证配置组合与共享客户端关闭。
+`tests/test_ai_deepseek.py` 通过原生 adapter 和内存 SSE 验证 Chat／Responses 选择、服务端工具开关、签名历史的持久化回传、深度／图片搜索的结果变体与失败状态，以及 Responses 思考参数和摘要不声明联网工具。还覆盖旧 YAML 配置的默认值补全、注释／引号保留和共享网关的按模型适配器选择。`tests/test_ai_web.py` 覆盖主动 Search／Fetch 请求、以文／以图搜图、图文混合结果、参数与响应校验、工具可见性和预算；运行时 `deepseek`／`deepseek_shared_gateway` 子进程场景还验证配置组合、主插件加载与共享客户端关闭。
 
 `tests/test_ai_harness.py` 使用 Pydantic AI 的 `TestModel` / `FunctionModel` 验证真实图节点、工具校验、依赖注入、执行预算、会话并发、取消、摘要和历史编解码。`test_ai_features.py` 验证业务调用、权限过滤及 abort；`test_ai_skills.py` 验证技能包加载、目录与正文的按需提供、原生读取工具、错误反馈及预算，`test_ai_messages.py` 验证即时发送，`test_ai_delivery.py` 验证发言模式切换、指引顺序、工具过滤、流式分段及 abort／失败尾段处理，`test_onebot_history.py` 验证服务端游标、会话范围、引用深度、缓存上限及退出释放，`test_data_cleanup.py` 验证旧归档清理、过期与旧记录宽限期。运行时子进程的 `service_probe.py` 与 `message_probe.py` 验证实际服务及 NoneBot 消息适配。`test_ai_provider.py` 用内存 HTTP transport 验证兼容 API 的流式协议和博查响应。运行 `poetry run pytest -q` 即可，不使用真实模型、MongoDB 或 QQ。

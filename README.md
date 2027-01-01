@@ -87,7 +87,7 @@ poetry run python bot.py
 
 ### DeepSeek 联网与主动搜索（可选）
 
-`ai.apis.<接口>.provider` 默认 `openai`，`ai.models.<模型>.protocol` 默认 `chat`，原有配置继续使用 Chat Completions。DeepSeek 官方接口或支持相同协议的网关可选择 `provider: deepseek`；`base` 仍可自定义。以下内容合并进现有 `ai` 配置：
+`ai.apis.<接口>.provider` 默认 `openai`，`ai.models.<模型>.protocol` 默认 `chat`，原有配置继续使用 Chat Completions。DeepSeek 官方接口或支持相同协议的网关可选择 `provider: deepseek`；`base` 仍可自定义。为模型设置非空 `server_tools` 后，该模型会自动使用 DeepSeek 适配器，即使接口的 `provider` 缺省或已补全为 `openai` 也可加载；同一网关下未启用服务端工具的其他模型继续使用接口配置的适配器。以下内容合并进现有 `ai` 配置：
 
 ```yaml
 ai:

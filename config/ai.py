@@ -7,7 +7,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 
 class AgentLike(BaseModel):
@@ -107,13 +107,3 @@ class LLMConfig(BaseModel):
     summarize_threshold: float = Field(default=0.8, gt=0, le=1)
     context_retention_days: int = Field(default=30, ge=1)
     models_dev: ModelsDevConfig = ModelsDevConfig()  # models.dev 自动补全
-
-    @model_validator(mode="after")
-    def validate_server_tools(self) -> "LLMConfig":
-        for name, model in self.models.items():
-            api = self.apis.get(model.api_id)
-            if model.server_tools and api is not None and api.provider != "deepseek":
-                raise ValueError(
-                    f"模型 {name} 的 server_tools 需要对应 API 的 provider=deepseek"
-                )
-        return self

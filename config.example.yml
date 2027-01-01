@@ -12,7 +12,7 @@ ai:
     my_api:
       token: sk-your-api-token-here # (*)
       base: https://api.example.com/v1 # (*)
-      provider: openai # openai（默认）或 deepseek；DeepSeek 风格网关也选 deepseek，base 可自定义
+      provider: openai # openai（默认）或 deepseek；模型启用 server_tools 时自动选 DeepSeek 适配器，base 可自定义
     # deepseek_api:
     #   token: sk-your-deepseek-token-here
     #   base: https://api.deepseek.com/v1
@@ -29,7 +29,7 @@ ai:
       detail: "" # 模型描述
       support_images: false # 是否支持图片输入（可从 models.dev 自动补全）
       protocol: chat # chat（默认，Chat Completions）或 responses
-      server_tools: [] # 可选 deepseek_web_search、deepseek_read_url；要求对应 API 的 provider=deepseek
+      server_tools: [] # 可选 deepseek_web_search、deepseek_read_url；非空时仅此模型自动选 DeepSeek 适配器，兼容 provider=openai
     # deepseek-online:
     #   api_id: deepseek_api
     #   model_id: deepseek-flash # 官方联网工具使用的模型；网关别名须自行确认支持

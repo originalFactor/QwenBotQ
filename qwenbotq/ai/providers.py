@@ -21,15 +21,21 @@ if TYPE_CHECKING:
 
 
 def build_models(settings: "LLMConfig", http: AsyncClient) -> dict[str, ModelSpec]:
-    providers = {
-        name: (DeepSeekProvider if api.provider == "deepseek" else OpenAIProvider)(
-            base_url=api.base, api_key=api.token, http_client=http
-        )
-        for name, api in settings.apis.items()
-    }
+    providers: dict[tuple[str, str], OpenAIProvider | DeepSeekProvider] = {}
     models = {}
     for name, config in settings.models.items():
-        provider = providers[config.api_id]
+        api = settings.apis[config.api_id]
+        # Tool opt-in is per model; gateways may also serve ordinary OpenAI models.
+        effective_provider = "deepseek" if config.server_tools else api.provider
+        key = (config.api_id, effective_provider)
+        if key not in providers:
+            provider_type = (
+                DeepSeekProvider if effective_provider == "deepseek" else OpenAIProvider
+            )
+            providers[key] = provider_type(
+                base_url=api.base, api_key=api.token, http_client=http
+            )
+        provider = providers[key]
         native_tools = tuple(
             WebSearchTool() if tool == "deepseek_web_search" else WebFetchTool()
             for tool in dict.fromkeys(config.server_tools)

@@ -47,8 +47,9 @@ def test_config_defaults_and_completion_are_opt_in():
     )
     assert config.apis["test"].provider == "openai"
     model["server_tools"] = ["deepseek_web_search"]
-    with pytest.raises(ValidationError, match="provider=deepseek"):
-        LLMConfig.model_validate(dict(apis=config.apis, models={"test": model}))
+    enabled = LLMConfig.model_validate(dict(apis=config.apis, models={"test": model}))
+    assert enabled.apis["test"].provider == "openai"
+    assert enabled.models["test"].server_tools == ["deepseek_web_search"]
     with pytest.raises(ValidationError):
         LLMModelConfig(**{**model, "server_tools": ["unknown"]})
 

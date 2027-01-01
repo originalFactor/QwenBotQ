@@ -10,10 +10,12 @@ import json
 
 import pytest
 from httpx2 import AsyncClient, MockTransport, Response
+from pydantic import BaseModel
 from pydantic_ai.messages import NativeToolCallPart, NativeToolReturnPart
 from pydantic_ai.models.deepseek import DeepSeekChatModel, DeepSeekResponsesModel
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 
+from config import loader
 from config.ai import LLMConfig
 from qwenbotq.ai import (
     AgentDependencies,
@@ -32,7 +34,7 @@ def settings_for(protocol, *, provider="deepseek", server_tools=()):
                 "test": {
                     "base": "https://gateway.example.com/v1",
                     "token": "test-key",
-                    "provider": provider,
+                    **({"provider": provider} if provider is not None else {}),
                 }
             },
             models={
@@ -67,6 +69,100 @@ def test_provider_protocol_selection(provider, protocol, expected):
             assert not http.is_closed
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("protocol", ["chat", "responses"])
+def test_server_tools_select_adapter_per_model_on_shared_gateway(protocol):
+    async def scenario():
+        settings = settings_for(
+            protocol, provider="openai", server_tools=["deepseek_web_search"]
+        )
+        settings.models["regular"] = settings.models["test"].model_copy(
+            update={"model_id": "regular-model", "server_tools": []}
+        )
+        original = settings.model_dump()
+        seen = []
+
+        def serve(request):
+            assert request.url.host == "gateway.example.com"
+            assert request.url.path == (
+                "/v1/responses" if protocol == "responses" else "/v1/chat/completions"
+            )
+            assert request.headers["authorization"] == "Bearer test-key"
+            body = json.loads(request.content)
+            seen.append(body["model"])
+            assert [
+                tool["type"]
+                for tool in body.get("tools", [])
+                if tool["type"].startswith("deepseek_")
+            ] == (
+                ["deepseek_web_search"] if body["model"] == "compatible-alias" else []
+            )
+            return (responses_sse if protocol == "responses" else chat_sse)("完成")
+
+        async with AsyncClient(transport=MockTransport(serve)) as http:
+            specs = build_models(settings, http)
+            assert type(specs["test"].model) is (
+                DeepSeekResponsesModel if protocol == "responses" else DeepSeekChatModel
+            )
+            assert type(specs["regular"].model) is (
+                OpenAIResponsesModel if protocol == "responses" else OpenAIChatModel
+            )
+            harness = AgentHarness(
+                models=specs,
+                store=MemoryConversationStore(),
+                deps_type=AgentDependencies,
+                dependencies=lambda r: AgentDependencies(r.session_id, r.user_id),
+            )
+            for model in ("test", "regular"):
+                result = await harness.run(RunRequest(model, "1", model, "查询"))
+                assert result.output == "完成"
+            assert seen == ["compatible-alias", "regular-model"]
+            assert settings.model_dump() == original
+            await harness.aclose()
+            assert not http.is_closed
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("provider", [None, "openai"])
+def test_server_tools_survive_legacy_yaml_backfill(tmp_path, monkeypatch, provider):
+    class Settings(BaseModel):
+        ai: LLMConfig
+
+    path = tmp_path / "config.yml"
+    provider_line = "" if provider is None else f"      provider: {provider}\n"
+    path.write_text(
+        "# Shared gateway\nai:\n  apis:\n    gateway:\n"
+        '      base: "https://gateway.example.com/v1"\n      token: "12345" # keep quotes\n'
+        + provider_line
+        + "  models:\n    deepseek-flash:\n      api_id: gateway\n"
+        "      model_id: deepseek-flash\n      protocol: responses\n"
+        "      server_tools: [deepseek_web_search, deepseek_read_url]\n"
+        "    regular:\n      api_id: gateway\n      model_id: regular-model\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(loader, "CONFIG_PATH", path)
+    settings = Settings.model_validate(loader.load_or_generate(Settings))
+    assert settings.ai.apis["gateway"].provider == "openai"
+    rewritten = path.read_text(encoding="utf-8")
+    assert "# Shared gateway" in rewritten
+    assert 'token: "12345" # keep quotes' in rewritten
+    assert "provider: openai" in rewritten
+
+    async def scenario():
+        async with AsyncClient(
+            transport=MockTransport(lambda _: Response(500))
+        ) as http:
+            specs = build_models(settings.ai, http)
+            assert type(specs["deepseek-flash"].model) is DeepSeekResponsesModel
+            assert len(specs["deepseek-flash"].native_tools) == 2
+            assert type(specs["regular"].model) is OpenAIChatModel
+            assert specs["regular"].native_tools == ()
+
+    asyncio.run(scenario())
+    assert Settings.model_validate(loader.load_or_generate(Settings)) == settings
+    assert path.read_text(encoding="utf-8") == rewritten
 
 
 @pytest.mark.parametrize("thinking", [False, True])
@@ -358,6 +454,7 @@ def chat_sse(text, web_item=None):
 
 
 @pytest.mark.parametrize("protocol", ["chat", "responses"])
+@pytest.mark.parametrize("provider", [None, "openai", "deepseek"])
 @pytest.mark.parametrize(
     "server_tools",
     [
@@ -366,7 +463,9 @@ def chat_sse(text, web_item=None):
         ["deepseek_web_search", "deepseek_read_url"],
     ],
 )
-def test_server_tools_stream_and_signed_history_replay(protocol, server_tools):
+def test_server_tools_stream_and_signed_history_replay(
+    protocol, provider, server_tools
+):
     async def scenario():
         payloads = []
         web_item = {
@@ -413,7 +512,8 @@ def test_server_tools_stream_and_signed_history_replay(protocol, server_tools):
 
         async with AsyncClient(transport=MockTransport(serve)) as http:
             specs = build_models(
-                settings_for(protocol, server_tools=server_tools), http
+                settings_for(protocol, provider=provider, server_tools=server_tools),
+                http,
             )
             harness = AgentHarness(
                 models=specs,
