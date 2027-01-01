@@ -220,10 +220,13 @@ async def llm(
         "temperature": agent.temperature,
         "frequency_penalty": agent.frequency_penalty,
         "presence_penalty": agent.presence_penalty,
-        "extra_body": {
-            "thinking": {"type": "enabled" if agent.thinking else "disabled"}
-        },
     }
+    if models[user.model].protocol == "responses":
+        settings["thinking"] = agent.thinking
+    else:
+        settings["extra_body"] = {
+            "thinking": {"type": "enabled" if agent.thinking else "disabled"}
+        }
     if agent.max_tokens is not None:
         settings["max_tokens"] = agent.max_tokens
     anchor, quoted = describe_event(event)

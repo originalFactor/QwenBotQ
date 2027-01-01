@@ -13,6 +13,7 @@ from typing import Any, AsyncIterator, Generic, TypeVar
 from weakref import WeakValueDictionary
 
 from pydantic_ai import Agent, AgentRunResult, ModelRetry, RunContext
+from pydantic_ai.capabilities import NativeTool
 from pydantic_ai.messages import (
     BinaryContent,
     FunctionToolCallEvent,
@@ -366,7 +367,10 @@ class AgentHarness(Generic[DepsT]):
             ],
             tool_timeout=self.tool_timeout_seconds,
             name="qwenbotq",
-            capabilities=[OutputBudget(spec.context_length)],
+            capabilities=[
+                OutputBudget(spec.context_length),
+                *(NativeTool(tool) for tool in spec.native_tools),
+            ],
         )
         sent = False
         reminded = False

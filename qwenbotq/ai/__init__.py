@@ -13,6 +13,16 @@ from .history import Conversation, ConversationStore, MemoryConversationStore
 from .service import get_harness
 from .skills import Skill, load_builtin_skills
 from .tools import AgentDependencies, SearchClient, WebSearchResult, default_toolset
+from .web import (
+    DeepSeekSearchClient,
+    DeepSeekWebClient,
+    FetchClient,
+    FetchResult,
+    ImageRegion,
+    ImageSearchResult,
+    SearchImageInput,
+    TextSearchResult,
+)
 from .types import (
     AgentRequestError,
     EventHandler,
@@ -43,6 +53,14 @@ __all__ = [
     "RunRequest",
     "RunResult",
     "SearchClient",
+    "DeepSeekSearchClient",
+    "DeepSeekWebClient",
+    "FetchClient",
+    "FetchResult",
+    "ImageRegion",
+    "ImageSearchResult",
+    "SearchImageInput",
+    "TextSearchResult",
     "Skill",
     "WebSearchResult",
     "default_toolset",

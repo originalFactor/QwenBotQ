@@ -7,7 +7,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class AgentLike(BaseModel):
@@ -27,6 +27,7 @@ class LLMApiConfig(BaseModel):
 
     base: str
     token: str
+    provider: Literal["openai", "deepseek"] = "openai"
 
 
 class LLMModelConfig(BaseModel):
@@ -39,6 +40,10 @@ class LLMModelConfig(BaseModel):
     max_tokens: int | None = None
     detail: str = ""
     support_images: bool = False  # 是否支持图片输入（可从 models.dev 自动补全）
+    protocol: Literal["chat", "responses"] = "chat"
+    server_tools: list[Literal["deepseek_web_search", "deepseek_read_url"]] = Field(
+        default_factory=list
+    )
 
 
 class BoChaAPIConfig(BaseModel):
@@ -48,10 +53,20 @@ class BoChaAPIConfig(BaseModel):
     token: str
 
 
+class DeepSeekToolsConfig(BaseModel):
+    "DeepSeek 风格的独立 Search / Fetch API，与对话模型分开配置"
+
+    token: str
+    base: str = "https://api.deepseek.com/v1"
+    search_enabled: bool = True
+    fetch_enabled: bool = True
+
+
 class LLMToolsConfig(BaseModel):
     "LLM Tools"
 
     bocha: BoChaAPIConfig | None = None
+    deepseek: DeepSeekToolsConfig | None = None
 
 
 class DefaultPromptsConfig(BaseModel):
@@ -92,3 +107,13 @@ class LLMConfig(BaseModel):
     summarize_threshold: float = Field(default=0.8, gt=0, le=1)
     context_retention_days: int = Field(default=30, ge=1)
     models_dev: ModelsDevConfig = ModelsDevConfig()  # models.dev 自动补全
+
+    @model_validator(mode="after")
+    def validate_server_tools(self) -> "LLMConfig":
+        for name, model in self.models.items():
+            api = self.apis.get(model.api_id)
+            if model.server_tools and api is not None and api.provider != "deepseek":
+                raise ValueError(
+                    f"模型 {name} 的 server_tools 需要对应 API 的 provider=deepseek"
+                )
+        return self

@@ -4,7 +4,7 @@
 
 ## 功能特性
 
-- **AI 对话**：通过 Pydantic AI 接入 OpenAI 兼容 API，支持多模型、自定义提示词、声明式工具与联网搜索（可选）。
+- **AI 对话**：通过 Pydantic AI 接入 OpenAI / DeepSeek 风格的 Chat Completions 与 Responses API，支持多模型、自定义提示词、声明式工具、可选服务端联网，以及主动文本／图片搜索和网页抓取。
 - **unsafe 授权**：私聊默认可使用 unsafe 智能体；超管可在群内发送 `!unsafe True` 授权本群，`!unsafe False` 撤销，也可私聊发送 `!unsafe g{群号} True/False` 管理指定群。
 - **自然语言操作**：harness 预注册签到、积分、转账、今日绑定、图库搜索、群管理和会话设置等内部工具，按当前权限调用；误唤醒时可静默 abort。
 - **会话上下文**：按群聊／私聊把模型历史持久化到 MongoDB，接近上限时自动总结；模型可按消息 ID 查看引用，或读取以本次触发为锚点的最近聊天记录。
@@ -84,6 +84,37 @@ poetry run python bot.py
 - 如需关闭，删除 `config.yml` 中的 `autoupdate` 段或设置 `enable: false`；关闭后 `!update` 会提示未启用。
 
 私聊可直接发送 `使用智能体 UNSAFE`；群聊授权后，由群管／群主或超管切换到 `UNSAFE` 或标记了 `unsafe=True` 的自定义智能体。授权按群保存，重启后保留；撤销后阻止该群后续 unsafe 请求。授权本身不切换智能体，私聊和群聊仍默认使用 `DEFAULT`，可通过 `会话信息` 查看授权状态。
+
+### DeepSeek 联网与主动搜索（可选）
+
+`ai.apis.<接口>.provider` 默认 `openai`，`ai.models.<模型>.protocol` 默认 `chat`，原有配置继续使用 Chat Completions。DeepSeek 官方接口或支持相同协议的网关可选择 `provider: deepseek`；`base` 仍可自定义。以下内容合并进现有 `ai` 配置：
+
+```yaml
+ai:
+  apis:
+    deepseek_api:
+      provider: deepseek
+      base: https://api.deepseek.com/v1
+      token: sk-your-model-key
+  models:
+    deepseek-online:
+      api_id: deepseek_api
+      model_id: deepseek-flash
+      protocol: responses
+      server_tools: [deepseek_web_search, deepseek_read_url]
+  tools:
+    deepseek:
+      base: https://api.deepseek.com/v1
+      token: sk-your-tools-key
+      search_enabled: true
+      fetch_enabled: true
+```
+
+`server_tools` 默认空列表，按模型开启服务端搜索、阅读用户链接；可只选择其中一项，`protocol: chat` 也可使用。这些步骤由模型服务端执行，签名结果随原生历史保存并在后续请求回传。官方文档指定 `deepseek-flash`，其他模型或网关别名须确认实际支持。开启智能体的 `thinking` 后，可使用服务端深度思考搜索。摘要请求不声明联网工具。
+
+`ai.tools.deepseek` 是独立的主动 API 配置，不会自动读取模型接口密钥，也不要求对话模型来自 DeepSeek。启用后模型可调用 `text_search` 查询网页，`image_search` 以文搜图或以图搜图（URL／纯 Base64，可选裁剪区域），以及 `web_fetch` 读取网页的 Markdown 正文。可分别关闭搜索或抓取；整个配置缺省时三个工具均隐藏。文本搜索支持 `site:`、`-site:`、`lang:`、`after:`、`before:`，搜索默认返回摘要，工具可用 `need_content` 请求正文。
+
+原有 `ai.tools.bocha` 与 `web_search` 保留，可同时配置。主动搜索／抓取计入 harness 的客户端工具次数与超时预算；服务端内部搜索次数由供应商管理，仅受本轮请求时间限制。主动 Search/Fetch API 与模型服务端工具的计费方式不同，按服务商规则计费。图片搜索返回来源和图片链接，不自动向 QQ 上传图片；临时图片链接应原样使用，可能过期。
 
 ## 开发与维护
 

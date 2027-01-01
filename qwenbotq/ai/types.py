@@ -11,6 +11,7 @@ from typing import Literal
 
 from pydantic_ai.messages import ModelMessage, UserContent
 from pydantic_ai.models import Model
+from pydantic_ai.native_tools import AbstractNativeTool
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage
 
@@ -26,6 +27,7 @@ class ModelSpec:
     context_length: int | None = None
     max_tokens: int | None = None
     support_images: bool = False
+    native_tools: tuple[AbstractNativeTool, ...] = ()
 
 
 @dataclass(frozen=True)

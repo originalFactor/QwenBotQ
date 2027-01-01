@@ -4,7 +4,7 @@
 
 ## 已预注册的功能
 
-机器人启动时组合 `default_toolset`（联网搜索）、`business_toolset`（插件业务）、运行技能读取工具 `read_skill` 与终止输出工具 `abort`。每轮通过 `prompt_injection`、`use_send_tool`、`prepare` 和依赖工厂选择实际可用的工具。
+机器人启动时组合 `default_toolset`（主动联网搜索／抓取）、`business_toolset`（插件业务）、运行技能读取工具 `read_skill` 与终止输出工具 `abort`，并按模型安装可选的服务端联网工具。每轮通过 `prompt_injection`、`use_send_tool`、`prepare` 和依赖工厂选择实际可用的工具。
 
 | 功能 | 工具 | 可用范围 |
 | --- | --- | --- |
@@ -20,6 +20,8 @@
 | AI 设置 | `get_session_info`、`list_ai_models`、`change_ai_model`、`use_session_agent` | 改模型仅影响发送者；群聊切智能体限本群管理或超管，unsafe 群聊需超管授权；会话信息含 unsafe_allowed |
 | 超管功能 | `renew_ai_vip`、`set_group_unsafe`、`list_recall_listeners`、`set_recall_listener` | 超管私聊；群 unsafe 授权目标仅允许群会话ID，监听工具还要求撤回图片组件就绪 |
 | 联网搜索 | `web_search` | 已配置博查服务 |
+| 主动网页／图片搜索 | `text_search`、`image_search` | 已配置 `ai.tools.deepseek` 且 `search_enabled=true`；支持以文搜图／以图搜图 |
+| 网页阅读 | `web_fetch` | 已配置 `ai.tools.deepseek` 且 `fetch_enabled=true`；返回标题和 Markdown 正文 |
 | 静默终止 | `abort` | 启用提示词注入时注册，不消耗普通业务工具次数 |
 
 例如“帮我签个到”“把我的20积分给 @小明”“找找这个关键词的图库”“把刚才那个人禁言十分钟”都由模型选择工具与类型化参数执行，不需要转写为命令字符串。AI 的唤醒条件与 VIP 要求仍沿用原有规则。下载上传、导出撤回图片、删除缓存和独立自动更新等操作继续使用各自命令，当前不在业务工具列表中。
@@ -34,7 +36,7 @@
 | --- | --- |
 | `qq-context` | 用户／会话／消息ID、引用、聊天历史和交互方式 |
 | `user-economy` | 积分、签到、转账、排行榜与今日老公 |
-| `search` | 网页与图库搜索的区别、站点选择、会话翻页和下载边界 |
+| `search` | 网页／图片搜索、网页阅读与图库搜索的区别、站点选择、会话翻页和下载边界 |
 | `group-management` | 目标身份、时间单位、禁言／解禁、踢人、引用撤回和申请处理 |
 | `assistant-settings` | 模型／智能体／上下文／VIP的区别、设置作用域与后续请求生效规则 |
 | `bot-administration` | 会话VIP续期、撤回图片监听、导出与更新的固定命令入口 |
@@ -203,9 +205,11 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-真实模型可替换为 Pydantic AI 的 `Model` 实例。应用组合层使用 `OpenAIChatModel` 和 `OpenAIProvider`，将配置中的模型 ID、API 地址与密钥映射成 `ModelSpec`。HTTP 客户端由调用者创建、注入并关闭，`harness.aclose()` 只取消和等待自己的活动任务。业务服务也通过依赖工厂注入，例如数据库查询服务或搜索服务；工具函数只使用 `ctx.deps`。
+真实模型可替换为 Pydantic AI 的 `Model` 实例。应用组合层的 `providers.build_models()` 根据 API 的 `provider`（默认 `openai`，可选 `deepseek`）和模型 `protocol`（默认 `chat`，可选 `responses`），使用对应的原生 OpenAI／DeepSeek Chat／Responses adapter，将模型 ID、API 地址与密钥映射成 `ModelSpec`。HTTP 客户端由调用者创建、注入并关闭，`harness.aclose()` 只取消和等待自己的活动任务。业务服务也通过依赖工厂注入，例如数据库查询服务或搜索服务；工具函数只使用 `ctx.deps`。
 
-`ModelSpec` 可设置 `context_length`、`max_tokens` 和 `support_images`。`RunRequest.model_settings` 接受原生 `ModelSettings`；请求指定的输出上限优先于模型默认值，但两者都受本次可用窗口约束。图片输入使用 `prompt=["描述图片", ImageUrl("https://example.com/a.jpg")]`，并启用模型的 `support_images`。
+`ModelSpec` 可设置 `context_length`、`max_tokens`、`support_images` 和默认空元组的 `native_tools`。`RunRequest.model_settings` 接受原生 `ModelSettings`；请求指定的输出上限优先于模型默认值，但两者都受本次可用窗口约束。图片输入使用 `prompt=["描述图片", ImageUrl("https://example.com/a.jpg")]`，并启用模型的 `support_images`。
+
+DeepSeek 风格服务端工具通过每个模型的 `server_tools: [deepseek_web_search, deepseek_read_url]` 配置，要求对应 API 的 `provider=deepseek`，两种 protocol 均支持。组合层把它们映射为 `WebSearchTool()`／`WebFetchTool()`，由主 agent 的 `NativeTool` capabilities 安装，摘要 agent 不安装。显式配置也支持网关模型别名；官方文档指定 `deepseek-flash`，部署者须确认其他后端的实际能力。独立调用可以直接使用 `ModelSpec(DeepSeekResponsesModel(...), native_tools=(WebSearchTool(), WebFetchTool()))`。签名、`kind`、引用与服务端用量交由 SDK 的原生消息处理，经过现有 encode/decode_history 保存，不依赖 `previous_response_id`。`prompt_injection=none` 不关闭这些联网能力。
 
 `ai/budget.py` 的 `OutputBudget` 使用原生 `prepare_model_request` capability，在每次生成、工具结果后的继续生成以及摘要请求前计算输出上限。已知窗口时估计当前消息、指令和普通／输出工具定义的占用，再保留32个 token 的消息封装余量；最终输出上限至少1、严格小于整个窗口，且不超过显式或模型默认上限。没有指定输出上限时使用估计剩余量，没有已知窗口时维持原请求。只调整本次请求副本，不修改配置、模型元数据、调用者的 settings 或历史。元数据中 `context_length=max_tokens=163840` 可保留为能力描述，不应直接作为请求的完成预算。
 
@@ -245,7 +249,13 @@ async def current_session(ctx: RunContext[AgentDependencies]) -> str:
 
 参数类型、`Annotated` / `Field` 约束、docstring 和返回模型共同声明工具接口，Pydantic AI 生成 schema、校验参数、执行调用并反馈可重试的校验错误。不要维护第二份 JSON schema、拼接流式工具参数或编写工具名分发表。
 
-默认 `web_search` 通过 `prepare` 判断 `ctx.deps.search` 是否存在；未注入搜索服务时，该工具不出现在模型可用列表。`SearchClient` 是可替换的 async protocol，默认实现 `BochaSearchClient` 接收调用者提供的 HTTP 客户端与凭证。
+默认 `web_search` 通过 `prepare` 判断 `ctx.deps.search` 是否存在；未注入搜索服务时，该工具不出现在模型可用列表。`SearchClient` 是可替换的 async protocol，默认实现 `BochaSearchClient` 接收调用者提供的 HTTP 客户端与凭证，原有签名与返回模型保留。
+
+DeepSeek 主动 API 使用独立的 `DeepSeekSearchClient`、`FetchClient` protocols，分别注入 `AgentDependencies.deepseek_search` 和 `.fetch`（均为新增的 keyword-only 参数，原有位置参数仍可用）。默认 `DeepSeekWebClient(http, base, token)` 同时实现两个 port，请求 `{base}/tools/search` 与 `{base}/tools/fetch`。`ai.tools.deepseek.search_enabled` 和 `.fetch_enabled` 分别决定注入哪些 port，密钥与模型接口独立；所有客户端共享 AI 启动时创建的 HTTP 客户端。独立调用可创建客户端后通过依赖工厂注入。
+
+`text_search(query, count=10, ori_question=None, localization="", need_content=False)` 返回 `TextSearchResult`，保留标题、URL、长短摘要、可选正文、时间与排序／权威性等元数据。`image_search` 接受相同选项以及 `image: SearchImageInput | None`：仅 query 时请求 `text_to_image`，提供 image 时请求 `image_to_image`，可附加或省略 query。图片输入的 URL／纯 Base64 必须二选一，可通过 `ImageRegion` 裁剪。`ImageSearchResult` 保留图片外链与有序的图文混合 content，缺失原图／临时图链接允许为 None；不重写临时链接，也不自动下载或上传图片。`web_fetch(url)` 返回 `FetchResult(title, content)`，content 为 Markdown；只向配置的 API 发送 URL，不直接请求目标网页。
+
+所有主动工具在 HTTP 前校验非空白 query（最长10000字符）、count（1..50）、无凭据的 HTTP(S) URL（最长8192字符）、图片来源互斥、Base64 大小（解码后32 MiB以内）及相对裁剪区域。参数错误走原生重试；HTTP 错误／畸形响应明确失败，不能伪装为空结果。主动调用受普通工具次数、单工具超时和整轮 deadline 约束；服务端内部搜索不计入客户端工具次数，服务端搜索的内部次数限制与费用由供应商负责。
 
 需要额外依赖时，定义自己的依赖 dataclass、toolset 和 harness，如独立示例。不要为了注册工具在模块全局创建连接。`FunctionToolset` 中的无状态函数可以在会话间共享；带状态或连接的自定义 toolset 应按原生生命周期约定隔离每次运行（例如实现 `for_run`），并明确资源所有权。当前不提供运行中动态安装／卸载工具的接口。
 
@@ -290,5 +300,7 @@ async def observe(event):
 - `aclose()` 拒绝新请求，取消并等待活动的 `run` / `clear`；不关闭外部注入的客户端。
 
 ## 验证
+
+`tests/test_ai_deepseek.py` 通过原生 adapter 和内存 SSE 验证 Chat／Responses 选择、服务端工具开关、签名历史的持久化回传、深度／图片搜索的结果变体与失败状态，以及 Responses 思考参数和摘要不声明联网工具。`tests/test_ai_web.py` 覆盖主动 Search／Fetch 请求、以文／以图搜图、图文混合结果、参数与响应校验、工具可见性和预算；运行时 `deepseek` 子进程场景还验证配置组合与共享客户端关闭。
 
 `tests/test_ai_harness.py` 使用 Pydantic AI 的 `TestModel` / `FunctionModel` 验证真实图节点、工具校验、依赖注入、执行预算、会话并发、取消、摘要和历史编解码。`test_ai_features.py` 验证业务调用、权限过滤及 abort；`test_ai_skills.py` 验证技能包加载、目录与正文的按需提供、原生读取工具、错误反馈及预算，`test_ai_messages.py` 验证即时发送，`test_ai_delivery.py` 验证发言模式切换、指引顺序、工具过滤、流式分段及 abort／失败尾段处理，`test_onebot_history.py` 验证服务端游标、会话范围、引用深度、缓存上限及退出释放，`test_data_cleanup.py` 验证旧归档清理、过期与旧记录宽限期。运行时子进程的 `service_probe.py` 与 `message_probe.py` 验证实际服务及 NoneBot 消息适配。`test_ai_provider.py` 用内存 HTTP transport 验证兼容 API 的流式协议和博查响应。运行 `poetry run pytest -q` 即可，不使用真实模型、MongoDB 或 QQ。

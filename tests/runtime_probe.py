@@ -19,7 +19,7 @@ from nonebot.adapters.onebot.v11 import Adapter, Bot
 from nonebot.exception import IgnoredException
 
 SCENARIO = sys.argv[1]
-FULL = SCENARIO in {"full", "ai_startup_failure", "feature_services"}
+FULL = SCENARIO in {"full", "deepseek", "ai_startup_failure", "feature_services"}
 nonebot.init(
     driver="~aiohttp", superusers={"123"}, log_level="ERROR", onebot_ws_urls=[]
 )
@@ -44,6 +44,14 @@ if FULL:
         lottery="removed",
         blackjack="removed",
     )
+if SCENARIO == "deepseek":
+    config._data["ai"]["apis"]["test"]["provider"] = "deepseek"
+    config._data["ai"]["models"]["test"].update(
+        protocol="responses", server_tools=["deepseek_web_search", "deepseek_read_url"]
+    )
+    config._data["ai"]["tools"] = {
+        "deepseek": {"base": "http://127.0.0.1:9/v1", "token": "test"}
+    }
 
 reserved_socket = None
 if SCENARIO == "fileserver_failure":
@@ -279,6 +287,18 @@ async def main():
                 delete=AsyncMock(),
             )
             harness = get_harness()
+            if SCENARIO == "deepseek":
+                from pydantic_ai.models.deepseek import DeepSeekResponsesModel
+                from qwenbotq.ai import DeepSeekWebClient
+
+                assert isinstance(harness.models["test"].model, DeepSeekResponsesModel)
+                assert len(harness.models["test"].native_tools) == 2
+                dependencies = harness.dependencies(
+                    RunRequest("u1", "1", "test", "test")
+                )
+                assert dependencies.deepseek_search is dependencies.fetch
+                assert isinstance(dependencies.fetch, DeepSeekWebClient)
+                assert dependencies.fetch.http is ai_client
             assert "qq-context" in harness.skills.instructions
             harness.models["test"] = ModelSpec(
                 TestModel(custom_output_text="离线回答", call_tools=[])

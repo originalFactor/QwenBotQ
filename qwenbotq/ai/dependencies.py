@@ -22,6 +22,7 @@ from ..services.onebot_messages import OneBotMessageSource
 from ..settings import config
 from .tools import AgentDependencies, SearchClient
 from .types import RunRequest
+from .web import DeepSeekSearchClient, FetchClient
 
 
 @dataclass(frozen=True)
@@ -33,11 +34,22 @@ class HelpService:
 
 
 def build_dependencies(
-    request: RunRequest, search: SearchClient | None
+    request: RunRequest,
+    search: SearchClient | None,
+    *,
+    deepseek_search: DeepSeekSearchClient | None = None,
+    fetch: FetchClient | None = None,
 ) -> AgentDependencies:
     context = request.harness_context
     if context.invocation is None:
-        return AgentDependencies(context.session_id, context.user_id, search)
+        return AgentDependencies(
+            context.session_id,
+            context.user_id,
+            search,
+            invocation=request.context,
+            deepseek_search=deepseek_search,
+            fetch=fetch,
+        )
     bot = get_bot(context.invocation.bot_id)
     if not isinstance(bot, Bot):
         raise TypeError("AI feature tools require a OneBot v11 bot")
@@ -67,6 +79,8 @@ def build_dependencies(
         user_id=context.user_id,
         invocation=context.invocation,
         search=search,
+        deepseek_search=deepseek_search,
+        fetch=fetch,
         users=(
             UserService(
                 context.session_id,
