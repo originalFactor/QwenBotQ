@@ -38,6 +38,10 @@ poetry run pyright             # workspace type check (basic mode)
 
 `config.yml` lives at the repository root and is resolved relative to it (by the `config` package), not the current working directory, so commands may be run from anywhere. A missing file is generated from the models' defaults on first load, and missing keys in an existing file are filled in from those defaults and written back, so no manual copy step is required; `config.example.yml` is a fully commented field reference rather than a required starting point. Runtime deployment normally also needs MongoDB, a OneBot v11 forward WebSocket driver (such as NapCatQQ), and optional API services for enabled features.
 
+The supported forward transport configuration is `DRIVER=~aiohttp+~websockets`, with the `nonebot2[websockets]` extra declared in `pyproject.toml`: HTTP uses aiohttp and WebSocket uses the websockets mixin. Keep the mixin after aiohttp so its WebSocket implementation takes precedence. Existing `.env.prod` settings override `.env` in the default `prod` environment. NoneBot 2.6.0's standalone aiohttp driver exposes incoming Ping frames when the OneBot adapter leaves `Request.ping_interval` unset, causing `TypeError: WebSocket received unexpected frame type: 9, b''` and reconnects with SnowLuma. This is a transport issue, not a reason to migrate to OneBot v12; see `docs/ONEBOT_WEBSOCKET.md`. Verify Ping/Pong handling with a local server, never deployment credentials in offline tests.
+
+Adapter `DEBUG | Event Parser Error` can describe a failed specialized-model attempt followed by successful fallback. SnowLuma private `notify/input_status` has no `group_id`: `NotifyEvent` fails, then `NoticeEvent` preserves the event and all fields. Check the subsequent SUCCESS or terminal ERROR before classifying it as dropped data or a disconnect. Do not invent a group id for private notices. Use uppercase NoneBot log levels (`DEBUG`, `INFO`); lowercase `debug` causes log-filter errors.
+
 Default tests are offline and live under `tests/`; `pytest` is configured to collect only this directory:
 
 ```bash

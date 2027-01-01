@@ -1,6 +1,6 @@
 # QQ 娱乐机器人
 
-使用 Nonebot2 + NapCatQQ 驱动的娱乐型 QQ 机器人
+使用 NoneBot2 + OneBot v11（如 NapCatQQ / SnowLuma）驱动的娱乐型 QQ 机器人
 
 ## 功能特性
 
@@ -22,7 +22,7 @@
 
 - Python 3.11.5 or newer (below 3.14)
 - MongoDB
-- NapCatQQ / 其他 Onebot V11 协议驱动，设置正向 Websocket 连接
+- NapCatQQ / SnowLuma / 其他 OneBot v11 协议驱动，设置正向 WebSocket 连接
 - Git
 - OpenAI Format Api Key （若启用 AI 功能）
 
@@ -52,6 +52,10 @@ poetry install
 cp .env.example .env
 vim .env
 ```
+
+默认使用 `DRIVER=~aiohttp+~websockets`：HTTP 由 aiohttp 处理，正向 WebSocket 由 websockets 处理，自动响应服务端的 Ping。`poetry install` 会安装所需的 `nonebot2[websockets]` 依赖。已有部署需同步修改实际生效的 `.env` 或 `.env.prod`；两者都有 `DRIVER` 时，默认环境 `prod` 的 `.env.prod` 优先。
+
+`ONEBOT_WS_URLS` 指向 OneBot 服务端；机器人和 OneBot 分别部署时不能使用 `127.0.0.1`。`fileserver.remote_host` 则应填写 OneBot 能访问到的机器人地址。SnowLuma 使用 v11；若日志每隔约30秒出现 `WebSocket received unexpected frame type: 9, b''` 并重连，检查驱动配置，详见 [WebSocket 断连诊断](docs/ONEBOT_WEBSOCKET.md)。
 
 `config.yml` 位于仓库根目录，**首次启动会自动按默认值生成，已有文件中缺失的字段也会自动补全为默认值**（不会覆盖已填写的取值），因此不复制示例也能直接运行。各字段的说明与示例见 `config.example.yml`；需要立即填写的项（MongoDB、API Key 等）可在启动生成后直接编辑 `config.yml`。
 
