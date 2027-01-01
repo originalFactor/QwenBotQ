@@ -39,6 +39,20 @@ poetry run python bot.py
 
 如仍有 `Failed to parse event`，应检查对应事件的字段和 Pydantic 校验错误；如果是其他关闭码、认证失败或超时，也需按实际日志另行诊断。
 
+## 强制退出时的取消作用域异常
+
+NoneBot 2.6.0 在正常退出信号之后再次收到退出信号时，会通过 `_listen_force_exit` 取消驱动任务组。如果此时 OneBot 适配器正在 `_stop` 中等待连接任务结束，取消会中断 shutdown hook，跳过 NoneBot `Lifespan.shutdown` 后面的内部任务组清理。AnyIO 随后退出外层取消作用域时，因内层作用域尚未退出而抛出：
+
+```text
+RuntimeError: Attempted to exit a cancel scope that isn't the current tasks's current cancel scope
+```
+
+项目在 NoneBot 2.6.0、AnyIO 4.17.0、nonebot-adapter-onebot 2.4.6 的离线测试中复现了这条异常链。`bot.py` 在注册适配器之前，通过独立的 `nonebot_compat.py` 为当前驱动的标准 Lifespan 安装兼容修复：保留原有 shutdown hook 顺序，把内部任务组的取消与退出放进 `finally`，并在退出后清空任务组引用。清理 hook 的异常仍向上传播，强制退出仍可取消清理；修复仅对 NoneBot 2.6.0 的标准 Lifespan 生效，升级框架时需重新核对其内部实现。
+
+更新代码并重启即可使用，无需改动 `DRIVER` 或 OneBot 配置。`tests/test_shutdown.py` 在隔离子进程中运行真实驱动和适配器的退出流程，覆盖普通退出、连接清理中强制退出，以及清理 hook 失败时后台任务的释放；不读取部署配置，也不连接 QQ 或 MongoDB。
+
+这条堆栈发生在退出阶段。`Scheduler Shutdown` 与“MongoDB 客户端已关闭”表示对应清理已执行，不能据此判断是数据库故障触发退出。要定位最初的退出原因，应继续检查 `Shutting down` 之前的日志，以及进程管理器发送的停止／重启信号。
+
 ## 私聊输入状态的 Pydantic 调试日志
 
 2027-01-01 20:00:10 的远端日志另有3次 `DEBUG | Event Parser Error`，异常为 `1 validation error for NotifyEvent`，缺少 `group_id`。对应事件均为 SnowLuma 上报的私聊 `notice/notify/input_status`，携带 `user_id`、`event_type`（本次为1或2）与 `status_text`，没有群号。

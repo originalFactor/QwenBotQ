@@ -69,6 +69,8 @@ vim .env
 poetry run python bot.py
 ```
 
+停止进程时，首次退出信号进入正常清理流程，再次收到信号会强制取消清理。项目入口已为 NoneBot 2.6.0 加入退出兼容修复：即使 OneBot 连接清理被强制取消，也会关闭内部任务组，避免额外抛出 `Attempted to exit a cancel scope that isn't the current tasks's current cancel scope`。该修复随代码更新生效，无需修改驱动配置；排查最初为何退出时，仍需查看 `Shutting down` 之前的日志。
+
 ### 自动更新（可选）
 
 在 `config.yml` 中填写 `autoupdate` 段后，机器人会每隔 `interval` 秒 `git fetch` 远端。若远端领先本地，会私信提醒所有超管（含领先提交数与提交摘要），超管回复 `!update` 后才会执行 `git pull --ff-only` 并重启（重启沿用当前启动命令）。同一批提交只提醒一次，不会反复骚扰；`!update` 也可随时手动触发，已是最新时只回复提示、不重启。该插件与主插件分开加载，主插件导入失败时仍能提醒并拉取修复。

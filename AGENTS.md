@@ -4,6 +4,7 @@
 
 QwenBotQ is a Python NoneBot2 QQ entertainment bot using the OneBot v11 adapter. The root entry point is `bot.py`; the main plugin package is `qwenbotq/`.
 
+- `nonebot_compat.py`: version-gated, per-driver compatibility fix installed by `bot.py` before adapter registration, independent of `qwenbotq` and configuration loading. For NoneBot 2.6.0's stock `Lifespan`, shutdown closes its background task group in `finally` even when a shutdown hook raises or a forced exit cancels OneBot cleanup. Preserve hook order, ordinary exceptions and cancellation; do not shield forced exit, globally replace framework classes, or hide the resulting exception at the process boundary. This uses private NoneBot lifecycle APIs, so keep the explicit version/type guards and re-evaluate it when upgrading NoneBot.
 - `qwenbotq/ai/`: optional Pydantic AI integration. `__init__.py` exposes a passive Python API and imports `plugin.py` only under the NoneBot plugin loader. `harness.py` owns the `Agent.iter` graph, budgets, deadlines, session locks and successful-turn commits; `history.py` defines the storage protocol/codecs; `tools.py` declares native tools and injected dependencies; `integration.py` composes configured providers, Mongo store and Bocha transport on startup. `skills/` contains runtime SKILL.md guides for the bot's model, with a catalog and native `read_skill` tool. Public API and extension examples: `docs/AI_API.md`. Development instructions belong in this AGENTS.md, not in a repository-development SKILL.
 - `qwenbotq/database/`: Beanie/Motor MongoDB documents and database helpers.
 - `qwenbotq/services/`: shared business operations used by commands and AI tools. `contracts.py` contains passive protocols/results; `ai/feature_tools.py` declaratively registers business tools; `ai/dependencies.py` binds ready services and actual QQ authority each turn. Never invoke matchers or synthesize command strings from tools.
@@ -50,6 +51,8 @@ poetry run pytest -q
 ```
 
 Core tests import `qwenbotq.core` directly. Runtime tests use fresh subprocesses and temporary working directories, real NoneBot plugin/lifecycle loading and local HTTP serving, but mock Beanie initialization, API calls and outgoing bot messages. They cover default/full configuration, unavailable MongoDB, occupied file-server ports, import/startup failures, readiness guards, help visibility, thread-emitted logs and resource cleanup. Never use real deployment configuration or external services for these tests.
+
+`tests/test_shutdown.py` also runs the real `bot.py` initialization and OneBot adapter shutdown in isolated subprocesses, with no plugin loading, deployment environment files or external services. It covers graceful exit, forced cancellation during adapter cleanup, and background-task cleanup when a shutdown hook fails; the forced case reproduces the cancel-scope RuntimeError without the compatibility fix.
 
 The EHentaiX library also has opt-in live integration scripts:
 

@@ -13,6 +13,8 @@ import nonebot
 from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
 from nonebot.log import logger_id, default_filter
 
+from nonebot_compat import install_shutdown_compat
+
 # 修复 AIODNS 错误
 if platform == "win32":
     asyncio.set_event_loop_policy(getattr(asyncio, "WindowsSelectorEventLoopPolicy")())
@@ -31,6 +33,7 @@ if environ.get("RUNNING_AS_SERVICE", "no") == "yes":
 nonebot.init(reboot_load_command=False)
 
 driver = nonebot.get_driver()
+install_shutdown_compat(driver._lifespan)
 driver.register_adapter(OnebotV11Adapter)
 
 if __name__ == "__main__":
