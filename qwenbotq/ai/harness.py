@@ -23,10 +23,14 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    NativeToolCallPart,
     PartDeltaEvent,
+    PartEndEvent,
     PartStartEvent,
     TextPart,
     TextPartDelta,
+    ThinkingPart,
+    ThinkingPartDelta,
     ToolReturnPart,
     UserPromptPart,
     UserContent,
@@ -415,6 +419,22 @@ class AgentHarness(Generic[DepsT]):
                                     delta=TextPartDelta(content_delta=text)
                                 ):
                                     await emit("text_delta", step=step, text=text)
+                                case PartStartEvent(
+                                    part=ThinkingPart(content=text)
+                                ) if text:
+                                    await emit("reasoning_delta", step=step, text=text)
+                                case PartDeltaEvent(
+                                    delta=ThinkingPartDelta(content_delta=text)
+                                ) if text:
+                                    await emit("reasoning_delta", step=step, text=text)
+                                case PartEndEvent(part=NativeToolCallPart() as part):
+                                    await emit(
+                                        "native_tool_call",
+                                        step=step,
+                                        text=part.args_as_json_str(),
+                                        tool_name=part.tool_name,
+                                        tool_call_id=part.tool_call_id,
+                                    )
                     await emit("model_response", step=step)
                 elif Agent.is_call_tools_node(node):
                     async with node.stream(run.ctx) as events:
@@ -424,6 +444,7 @@ class AgentHarness(Generic[DepsT]):
                                     await emit(
                                         "tool_call",
                                         step=step,
+                                        text=part.args_as_json_str(),
                                         tool_name=part.tool_name,
                                         tool_call_id=part.tool_call_id,
                                     )

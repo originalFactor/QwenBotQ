@@ -272,13 +272,17 @@ DeepSeek 主动 API 使用独立的 `DeepSeekSearchClient`、`FetchClient` proto
 | `model_request` | 即将消费一个模型请求节点 |
 | `model_response` | 当前模型响应已完整消费，仍可能包含 abort；日志在此刷新，流式尾段等到普通工具或已接受的回答再发送 |
 | `text_delta` | 当前节点的文本增量，可能是调用工具前的中间回答；QQ 在 `send_tool_enabled=False` 时按完整段落发送 |
-| `tool_call` | 工具调用事件，提供名称和调用 ID |
+| `reasoning_delta` | 上游模型返回的思考文本增量；不含签名及供应商元数据，QQ 仅在 DEBUG 日志中按模型响应合并记录 |
+| `tool_call` | 工具调用事件，提供名称和调用 ID，`text` 为完整 JSON 参数 |
+| `native_tool_call` | 服务端原生工具调用已完整消费，提供名称、调用 ID 及 `text` 中的完整 JSON 参数；不计入客户端工具预算，不触发流式正文尾段发送 |
 | `tool_result` | 工具结果事件，也可能是参数校验反馈；提供名称和调用 ID |
 | `answer` | 最终正文已接受并保存，发生在可选摘要之前；QQ 流式模式只补发缓冲尾段，不重发完整正文 |
 | `context_compacted` | 已压缩历史；可能在生成前或生成后触发 |
 | `compaction_failed` | 可选的生成后摘要失败，完整回答已保存 |
 | `completed` | 本轮生成及保存完成 |
 | `aborted` | 误唤醒已静默终止，未保存本轮历史；不发送给用户 |
+
+QQ 的 `ModelLogger` 将 reasoning 写为 `AI reasoning [会话ID]` DEBUG 日志，将普通及服务端原生工具调用写为 `AI tool call [会话ID] [调用ID] 工具名：参数` DEBUG 日志；原生工具名称在日志中加 `native:` 前缀。每次 `model_response` 刷新 reasoning 与正文缓冲；异常退出时也会刷新已收到的片段。正文沿用 INFO 级别，reasoning 不传给 QQ 正文发送器；摘要不产生这些增量或工具调用日志。
 
 ```python
 async def observe(event):

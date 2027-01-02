@@ -127,14 +127,20 @@ LLMMatcher = on_message(rule=Rule(strict_to_me, not_from_bot, has_text), priorit
 
 
 class ModelLogger:
-    """Log model responses and optionally publish complete paragraphs."""
+    """Log responses, reasoning and tool calls; optionally publish paragraphs."""
 
     def __init__(self, send: Callable[[str], Awaitable[None]] | None = None) -> None:
         self.parts: list[str] = []
+        self.reasoning: list[str] = []
         self.session_id = ""
         self.paragraphs = ParagraphSender(send) if send is not None else None
 
     def flush(self) -> None:
+        if self.reasoning:
+            logger.debug(
+                "AI reasoning [{}]：{}", self.session_id, "".join(self.reasoning)
+            )
+            self.reasoning.clear()
         if self.parts:
             logger.info("AI 正文 [{}]：{}", self.session_id, "".join(self.parts))
             self.parts.clear()
@@ -143,8 +149,23 @@ class ModelLogger:
         self.session_id = event.session_id
         if event.kind == "text_delta":
             self.parts.append(event.text)
+        elif event.kind == "reasoning_delta":
+            self.reasoning.append(event.text)
         elif event.kind == "model_response":
             self.flush()
+        elif event.kind in ("tool_call", "native_tool_call"):
+            tool_name = (
+                f"native:{event.tool_name}"
+                if event.kind == "native_tool_call"
+                else event.tool_name
+            )
+            logger.debug(
+                "AI tool call [{}] [{}] {}：{}",
+                self.session_id,
+                event.tool_call_id,
+                tool_name,
+                event.text,
+            )
         elif event.kind == "compaction_failed":
             logger.warning("AI 历史摘要失败，本轮回答已保存。")
         if self.paragraphs is not None:

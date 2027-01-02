@@ -521,10 +521,23 @@ def test_server_tools_stream_and_signed_history_replay(
                 deps_type=AgentDependencies,
                 dependencies=lambda r: AgentDependencies(r.session_id, r.user_id),
             )
+            events = []
+
+            async def collect(event):
+                events.append(event)
+
             first = await harness.run(
-                RunRequest("u1", "1", "test", "阅读 https://example.com/article")
+                RunRequest("u1", "1", "test", "阅读 https://example.com/article"),
+                on_event=collect,
             )
             assert first.output == "已阅读"
+            calls = [e for e in events if e.kind == "native_tool_call"]
+            assert len(calls) == (1 if server_tools else 0)
+            if calls:
+                assert calls[0].tool_call_id == web_item["id"]
+                assert calls[0].step == 1
+                assert "https://example.com/article" in calls[0].text
+                assert "opaque-signed-page" not in calls[0].text
             # Include the actual native persistence codec before following up.
             stored = await harness.store.load("u1")
             stored.messages = decode_history(

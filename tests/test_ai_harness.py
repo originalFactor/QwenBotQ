@@ -23,7 +23,7 @@ from pydantic_ai.messages import (
     UserContent,
     UserPromptPart,
 )
-from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+from pydantic_ai.models.function import DeltaThinkingPart, DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel as OfflineModel
 from pydantic_ai.usage import UsageLimits
 
@@ -60,7 +60,10 @@ def request(prompt: str | Sequence[UserContent] = "你好", session_id="u1", **k
     )
 
 
-def test_tool_graph_uses_injected_service_validates_arguments_and_streams_events():
+@pytest.mark.parametrize("signature_first", [False, True])
+def test_tool_graph_uses_injected_service_validates_arguments_and_streams_events(
+    signature_first,
+):
     async def scenario():
         observed = []
         search = AsyncMock()
@@ -70,6 +73,11 @@ def test_tool_graph_uses_injected_service_validates_arguments_and_streams_events
             observed.append((messages, info))
             schema = info.function_tools[0].parameters_json_schema
             assert schema["properties"]["count"]["maximum"] == 50
+            if signature_first:
+                yield {1: DeltaThinkingPart(signature="opaque-thinking-signature")}
+            yield {1: DeltaThinkingPart(content=f"第{len(observed)}轮")}
+            yield {1: DeltaThinkingPart(signature="opaque-thinking-signature")}
+            yield {1: DeltaThinkingPart(content="思考")}
             if len(observed) == 1:
                 yield {
                     0: DeltaToolCall(
@@ -86,10 +94,11 @@ def test_tool_graph_uses_injected_service_validates_arguments_and_streams_events
                 yield {
                     0: DeltaToolCall(
                         "web_search",
-                        '{"query":"QwenBotQ","count":2}',
+                        '{"query":"Qwen',
                         tool_call_id="good",
                     )
                 }
+                yield {0: DeltaToolCall(json_args='BotQ","count":2}')}
             else:
                 assert any(
                     isinstance(part, ToolReturnPart) for part in messages[-1].parts
@@ -115,7 +124,14 @@ def test_tool_graph_uses_injected_service_validates_arguments_and_streams_events
             "".join(e.text for e in events if e.kind == "text_delta") == result.output
         )
         assert [e.step for e in events if e.kind == "model_request"] == [1, 2, 3]
-        assert any(e.kind == "tool_call" and e.tool_call_id == "good" for e in events)
+        reasoning = [e for e in events if e.kind == "reasoning_delta"]
+        assert "".join(e.text for e in reasoning) == "第1轮思考第2轮思考第3轮思考"
+        assert [e.step for e in reasoning] == [1, 1, 2, 2, 3, 3]
+        calls = [e for e in events if e.kind == "tool_call"]
+        assert [(e.tool_name, e.tool_call_id, e.text) for e in calls] == [
+            ("web_search", "bad", '{"query":"QwenBotQ","count":51}'),
+            ("web_search", "good", '{"query":"QwenBotQ","count":2}'),
+        ]
         assert events[-1].kind == "completed"
         stored = await harness.store.load("u1")
         assert len(stored.messages) == 6

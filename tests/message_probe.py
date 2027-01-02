@@ -122,16 +122,47 @@ async def verify_message_adapters():
 
     send = AsyncMock()
     info = Mock()
-    with patch.object(LLMMatcher, "send", send), patch(
-        "qwenbotq.ai.plugin.logger.info", info
+    debug = Mock()
+    with (
+        patch.object(LLMMatcher, "send", send),
+        patch("qwenbotq.ai.plugin.logger.info", info),
+        patch("qwenbotq.ai.plugin.logger.debug", debug),
     ):
         observer = ModelLogger()
+        await observer(HarnessEvent("reasoning_delta", "g3", text="思考"))
+        await observer(HarnessEvent("reasoning_delta", "g3", text="片段"))
         await observer(HarnessEvent("text_delta", "g3", text="日志中的"))
         await observer(HarnessEvent("text_delta", "g3", text="完整正文"))
         await observer(HarnessEvent("model_response", "g3"))
         assert info.call_args.args[2] == "日志中的完整正文"
+        debug.assert_called_once_with("AI reasoning [{}]：{}", "g3", "思考片段")
+        for kind in ("tool_call", "native_tool_call"):
+            await observer(
+                HarnessEvent(
+                    kind,
+                    "g3",
+                    text='{"query":"资料"}',
+                    tool_name="web_search",
+                    tool_call_id="call_1",
+                )
+            )
+        assert [call.args[3] for call in debug.call_args_list[1:]] == [
+            "web_search",
+            "native:web_search",
+        ]
+        assert all(
+            call.args[1:3] == ("g3", "call_1") and call.args[4] == '{"query":"资料"}'
+            for call in debug.call_args_list[1:]
+        )
         for kind in ("answer", "completed", "context_compacted", "aborted"):
             await observer(HarnessEvent(kind, "g3", text="不发送"))
+        observer.flush()
+        assert debug.call_count == 3
+        await observer(HarnessEvent("reasoning_delta", "g3", text="中断片段"))
+        observer.flush()
+        observer.flush()
+        assert debug.call_count == 4
+        assert debug.call_args.args[2] == "中断片段"
         send.assert_not_awaited()
 
     from qwenbotq.database import Agent
