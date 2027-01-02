@@ -11,7 +11,7 @@ import json
 import pytest
 from httpx2 import AsyncClient, MockTransport, Response
 from pydantic import BaseModel
-from pydantic_ai.messages import NativeToolCallPart, NativeToolReturnPart
+from pydantic_ai.messages import NativeToolCallPart, NativeToolReturnPart, ThinkingPart
 from pydantic_ai.models.deepseek import DeepSeekChatModel, DeepSeekResponsesModel
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 
@@ -24,6 +24,7 @@ from qwenbotq.ai import (
     RunRequest,
 )
 from qwenbotq.ai.history import decode_history, encode_history
+from qwenbotq.ai.delivery import ParagraphSender
 from qwenbotq.ai.providers import build_models
 
 
@@ -300,7 +301,7 @@ def test_responses_native_search_variants_replay(kind, action, status):
     asyncio.run(scenario())
 
 
-def responses_sse(text, web_item=None):
+def responses_sse(text, web_item=None, *, reasoning_items=()):
     message = {
         "id": "msg_1",
         "type": "message",
@@ -308,7 +309,7 @@ def responses_sse(text, web_item=None):
         "role": "assistant",
         "content": [{"type": "output_text", "text": text, "annotations": []}],
     }
-    output = ([web_item] if web_item else []) + [message]
+    output = list(reasoning_items) + ([web_item] if web_item else []) + [message]
     response = {
         "id": "resp_1",
         "object": "response",
@@ -342,22 +343,75 @@ def responses_sse(text, web_item=None):
             },
         }
     ]
+    for index, item in enumerate(reasoning_items):
+        events.append(
+            {
+                "type": "response.output_item.added",
+                "output_index": index,
+                "item": {
+                    **item,
+                    "summary": [],
+                    "content": [],
+                    "encrypted_content": None,
+                },
+            }
+        )
+        for content_index, content in enumerate(item.get("content", [])):
+            text_value = content["text"]
+            for delta in (text_value[:2], text_value[2:]):
+                events.append(
+                    {
+                        "type": "response.reasoning_text.delta",
+                        "output_index": index,
+                        "item_id": item["id"],
+                        "content_index": content_index,
+                        "delta": delta,
+                    }
+                )
+        for summary_index, summary in enumerate(item["summary"]):
+            events.append(
+                {
+                    "type": "response.reasoning_summary_part.added",
+                    "output_index": index,
+                    "item_id": item["id"],
+                    "summary_index": summary_index,
+                    "part": {"type": "summary_text", "text": ""},
+                }
+            )
+            text_value = summary["text"]
+            for delta in (text_value[:2], text_value[2:]):
+                events.append(
+                    {
+                        "type": "response.reasoning_summary_text.delta",
+                        "output_index": index,
+                        "item_id": item["id"],
+                        "summary_index": summary_index,
+                        "delta": delta,
+                    }
+                )
+        events.append(
+            {
+                "type": "response.output_item.done",
+                "output_index": index,
+                "item": item,
+            }
+        )
     if web_item:
         events.extend(
             [
                 {
                     "type": "response.output_item.added",
-                    "output_index": 0,
+                    "output_index": len(reasoning_items),
                     "item": {**web_item, "status": "in_progress"},
                 },
                 {
                     "type": "response.output_item.done",
-                    "output_index": 0,
+                    "output_index": len(reasoning_items),
                     "item": web_item,
                 },
             ]
         )
-    index = 1 if web_item else 0
+    index = len(reasoning_items) + (1 if web_item else 0)
     events.extend(
         [
             {
@@ -409,6 +463,118 @@ def responses_sse(text, web_item=None):
             for i, event in enumerate(events)
         ),
     )
+
+
+@pytest.mark.parametrize("provider", ["openai", "deepseek"])
+@pytest.mark.parametrize("mode", ["raw", "summary", "both", "encrypted_only", "mixed"])
+def test_responses_reasoning_events_include_raw_content_without_duplicates(
+    provider, mode
+):
+    async def scenario():
+        item = {
+            "id": "reasoning_1",
+            "type": "reasoning",
+            "summary": (
+                [{"type": "summary_text", "text": "公开思考摘要"}]
+                if mode in ("summary", "both")
+                else []
+            ),
+            "encrypted_content": "opaque-encrypted-thinking",
+        }
+        if mode in ("raw", "both", "mixed"):
+            item["content"] = [
+                {"type": "reasoning_text", "text": "第一段思考内容"},
+                {"type": "reasoning_text", "text": "第二段思考内容"},
+            ]
+        items = [item]
+        if mode == "mixed":
+            items.append(
+                {
+                    "id": "reasoning_2",
+                    "type": "reasoning",
+                    "summary": [{"type": "summary_text", "text": "公开思考摘要"}],
+                }
+            )
+            items.append(
+                {
+                    "id": "reasoning_3",
+                    "type": "reasoning",
+                    "summary": [],
+                    "content": [{"type": "reasoning_text", "text": "尾部思考内容"}],
+                }
+            )
+        events, sent = [], []
+
+        async def send(text):
+            sent.append(text)
+
+        paragraphs = ParagraphSender(send)
+
+        async def collect(event):
+            events.append(event)
+            await paragraphs(event)
+
+        async with AsyncClient(
+            transport=MockTransport(
+                lambda _: responses_sse("结果", reasoning_items=items)
+            )
+        ) as http:
+            harness = AgentHarness(
+                models=build_models(settings_for("responses", provider=provider), http),
+                store=MemoryConversationStore(),
+                deps_type=AgentDependencies,
+                dependencies=lambda r: AgentDependencies(r.session_id, r.user_id),
+            )
+            result = await harness.run(
+                RunRequest("u1", "1", "test", "查询", use_send_tool=False),
+                on_event=collect,
+            )
+            assert result.output == "结果"
+            reasoning = [e for e in events if e.kind == "reasoning_delta"]
+            expected = {
+                "raw": "第一段思考内容\n\n第二段思考内容",
+                "summary": "公开思考摘要",
+                "both": "公开思考摘要",
+                "encrypted_only": "",
+                "mixed": "第一段思考内容\n\n第二段思考内容公开思考摘要尾部思考内容",
+            }[mode]
+            assert "".join(e.text for e in reasoning) == expected
+            assert all(e.session_id == "u1" and e.step == 1 for e in reasoning)
+            assert sent == ["结果"]
+            assert all("opaque-encrypted-thinking" not in e.text for e in events)
+            parts = [
+                p
+                for m in result.messages
+                for p in m.parts
+                if isinstance(p, ThinkingPart)
+            ]
+            assert len(parts) == len(items)
+            assert parts[0].signature == item["encrypted_content"]
+            if "content" in item:
+                assert parts[0].provider_details is not None
+                assert parts[0].provider_details["raw_content"] == [
+                    c["text"] for c in item["content"]
+                ]
+            # Native persistence must keep the raw text and signatures intact,
+            # while a second turn emits only its own newly generated reasoning.
+            stored = await harness.store.load("u1")
+            stored.messages = decode_history(
+                encode_history(stored.messages), "pydantic-ai"
+            )
+            await harness.store.save("u1", stored)
+            events.clear()
+            await harness.run(
+                RunRequest("u1", "1", "test", "继续", use_send_tool=False),
+                on_event=collect,
+            )
+            assert (
+                "".join(e.text for e in events if e.kind == "reasoning_delta")
+                == expected
+            )
+            assert sent == ["结果", "结果"]
+            await harness.aclose()
+
+    asyncio.run(scenario())
 
 
 def chat_sse(text, web_item=None):

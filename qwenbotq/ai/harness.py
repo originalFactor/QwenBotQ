@@ -427,6 +427,25 @@ class AgentHarness(Generic[DepsT]):
                                     delta=ThinkingPartDelta(content_delta=text)
                                 ) if text:
                                     await emit("reasoning_delta", step=step, text=text)
+                                case PartEndEvent(
+                                    part=ThinkingPart(content="") as part
+                                ):
+                                    # Responses raw reasoning is merged by the SDK
+                                    # in provider details, outside content. Parts
+                                    # with summary/content were already emitted.
+                                    raw = (part.provider_details or {}).get(
+                                        "raw_content"
+                                    )
+                                    if isinstance(raw, list):
+                                        raw = "\n\n".join(
+                                            text
+                                            for text in raw
+                                            if isinstance(text, str)
+                                        )
+                                    if isinstance(raw, str) and raw:
+                                        await emit(
+                                            "reasoning_delta", step=step, text=raw
+                                        )
                                 case PartEndEvent(part=NativeToolCallPart() as part):
                                     await emit(
                                         "native_tool_call",
